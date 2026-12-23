@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Custom Web Fonts (Clean Sans + Monospace)
-// @namespace    https://github.com/imnakul/userscripts
-// @version      1.0.1
+// @namespace    https://github.com/imnakul/violetmonkey-userscripts
+// @version      1.0.2
 // @description  Applies clean sans-serif body typography and crisp monospace code fonts without breaking icon fonts.
 // @author       Nakul Srivastava
-// @homepageURL  https://github.com/imnakul/userscripts
-// @updateURL    https://raw.githubusercontent.com/imnakul/userscripts/main/custom-web-fonts.user.js
-// @downloadURL  https://raw.githubusercontent.com/imnakul/userscripts/main/custom-web-fonts.user.js
+// @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
+// @updateURL    https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/custom-web-fonts.user.js
+// @downloadURL  https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/custom-web-fonts.user.js
 // @match        *://greasyfork.org/*
 // @run-at       document-start
 // @grant        GM_addStyle

@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Frosted Glass Wallpaper (All Sites)
-// @namespace    https://github.com/imnakul/userscripts
-// @version      3.0.1
+// @namespace    https://github.com/imnakul/violetmonkey-userscripts
+// @version      3.0.2
 // @description  Ultra-light blurred wallpaper backdrop with cheap translucent cards across all websites (zero per-card backdrop-filter). Includes per-site toggle, custom URL, and local upload.
 // @author       Nakul Srivastava
-// @homepageURL  https://github.com/imnakul/userscripts
-// @updateURL    https://raw.githubusercontent.com/imnakul/userscripts/main/frosted-glass-all-sites.user.js
-// @downloadURL  https://raw.githubusercontent.com/imnakul/userscripts/main/frosted-glass-all-sites.user.js
+// @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
+// @updateURL    https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frosted-glass-all-sites.user.js
+// @downloadURL  https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frosted-glass-all-sites.user.js
 // @match        *://*/*
 // @exclude      *://www.figma.com/*
 // @exclude      *://excalidraw.com/*

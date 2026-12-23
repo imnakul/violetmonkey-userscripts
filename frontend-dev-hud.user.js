@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Frontend Dev HUD (Viewports + Tailwind + Layout Debug)
-// @namespace    https://github.com/imnakul/userscripts
-// @version      2.1.0
+// @namespace    https://github.com/imnakul/violetmonkey-userscripts
+// @version      2.1.1
 // @description  Ultra-light frontend dev HUD for all websites (hidden by default everywhere including localhost; toggle via Alt+Shift+D or Violentmonkey menu). Includes single & 3-up Viewport Studio, Tailwind breakpoint, env badge, overflow alert, outlines, and 12-col grid.
 // @author       Nakul Srivastava
-// @homepageURL  https://github.com/imnakul/userscripts
-// @updateURL    https://raw.githubusercontent.com/imnakul/userscripts/main/frontend-dev-hud.user.js
-// @downloadURL  https://raw.githubusercontent.com/imnakul/userscripts/main/frontend-dev-hud.user.js
+// @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
+// @updateURL    https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js
+// @downloadURL  https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js
 // @match        *://*/*
 // @run-at       document-idle
 // @grant        GM_getValue
@@ -690,7 +690,7 @@
           color: #a1a1aa;
         }
       </style>
-      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.1.0">
+      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.1.1">
         <span class="env">${env.label}</span>
         <span class="sep">|</span>
         <span class="dot" data-el="dot"></span>
