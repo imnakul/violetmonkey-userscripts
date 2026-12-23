@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Frontend Dev HUD (Viewports + Tailwind + Layout Debug)
 // @namespace    https://github.com/imnakul/userscripts
-// @version      2.0.4
-// @description  Ultra-light frontend dev HUD: responsive single & multi-viewport studio (390/375/768/1024/1280/1400/1440 + rotate + custom + popup fallback), live Tailwind breakpoint, env badge, horizontal-overflow alert, wireframe outlines, and 12-col grid.
+// @version      2.1.0
+// @description  Ultra-light frontend dev HUD for all websites (hidden by default everywhere including localhost; toggle via Alt+Shift+D or Violentmonkey menu). Includes single & 3-up Viewport Studio, Tailwind breakpoint, env badge, overflow alert, outlines, and 12-col grid.
 // @author       Nakul Srivastava
 // @homepageURL  https://github.com/imnakul/userscripts
 // @updateURL    https://raw.githubusercontent.com/imnakul/userscripts/main/frontend-dev-hud.user.js
@@ -21,7 +21,6 @@
   if (window.top !== window.self) return;
 
   const STORAGE_KEY_HOSTS = 'vm_devhud_enabled_hosts';
-  const STORAGE_KEY_DISABLED_LOCAL = 'vm_devhud_disabled_hosts';
 
   const PRESETS = [
     { id: 'mobile', label: 'Mobile', w: 390, h: 844 },
@@ -68,12 +67,7 @@
 
   function shouldAutoShow() {
     const enabled = GM_getValue(STORAGE_KEY_HOSTS, []);
-    const disabled = GM_getValue(STORAGE_KEY_DISABLED_LOCAL, []);
-    if (Array.isArray(enabled) && enabled.includes(host)) return true;
-    if (isLocalHost && !(Array.isArray(disabled) && disabled.includes(host))) {
-      return true;
-    }
-    return false;
+    return Array.isArray(enabled) && enabled.includes(host);
   }
 
   let visible = shouldAutoShow();
@@ -100,16 +94,9 @@
 
   function persistVisibility(nextVisible) {
     const enabled = new Set(GM_getValue(STORAGE_KEY_HOSTS, []));
-    const disabled = new Set(GM_getValue(STORAGE_KEY_DISABLED_LOCAL, []));
-    if (isLocalHost) {
-      if (nextVisible) disabled.delete(host);
-      else disabled.add(host);
-    } else {
-      if (nextVisible) enabled.add(host);
-      else enabled.delete(host);
-    }
+    if (nextVisible) enabled.add(host);
+    else enabled.delete(host);
     GM_setValue(STORAGE_KEY_HOSTS, Array.from(enabled));
-    GM_setValue(STORAGE_KEY_DISABLED_LOCAL, Array.from(disabled));
   }
 
   function setOutlines(next) {
@@ -703,7 +690,7 @@
           color: #a1a1aa;
         }
       </style>
-      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.0.4">
+      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.1.0">
         <span class="env">${env.label}</span>
         <span class="sep">|</span>
         <span class="dot" data-el="dot"></span>
