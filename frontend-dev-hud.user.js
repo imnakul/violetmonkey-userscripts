@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Frontend Dev HUD (Viewports + Tailwind + Layout Debug)
 // @namespace    https://github.com/imnakul/violetmonkey-userscripts
-// @version      2.1.1
-// @description  Ultra-light frontend dev HUD for all websites (hidden by default everywhere including localhost; toggle via Alt+Shift+D or Violentmonkey menu). Includes single & 3-up Viewport Studio, Tailwind breakpoint, env badge, overflow alert, outlines, and 12-col grid.
+// @version      2.2.0
+// @description  Ultra-light frontend dev HUD for all websites (hidden by default everywhere including localhost; toggle via Alt+Shift+D or Violentmonkey menu). Includes centered single & 3-up Viewport Studio with Light/Dark studio themes, Tailwind breakpoint, env badge, overflow alert, outlines, and 12-col grid.
 // @author       Nakul Srivastava
 // @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
 // @updateURL    https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js
@@ -21,6 +21,7 @@
   if (window.top !== window.self) return;
 
   const STORAGE_KEY_HOSTS = 'vm_devhud_enabled_hosts';
+  const STORAGE_KEY_STUDIO_THEME = 'vm_devhud_studio_theme';
 
   const PRESETS = [
     { id: 'mobile', label: 'Mobile', w: 390, h: 844 },
@@ -80,6 +81,7 @@
   let customH = activePreset.h;
   let rotated = false;
   let autoFit = true;
+  let studioTheme = GM_getValue(STORAGE_KEY_STUDIO_THEME, 'dark') === 'light' ? 'light' : 'dark';
 
   let hostEl = null;
   let shadowRoot = null;
@@ -322,12 +324,12 @@
         .overlay {
           position: fixed;
           inset: 0;
-          background-color: #0d1222;
+          background-color: #0b0e18;
           background-image:
-            radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px),
-            radial-gradient(circle at 16% 15%, rgba(99, 102, 241, 0.42) 0%, transparent 45%),
-            radial-gradient(circle at 84% 20%, rgba(20, 184, 166, 0.32) 0%, transparent 42%),
-            radial-gradient(circle at 50% 90%, rgba(168, 85, 247, 0.28) 0%, transparent 50%);
+            radial-gradient(rgba(255, 255, 255, 0.13) 1px, transparent 1px),
+            radial-gradient(circle at 16% 15%, rgba(99, 102, 241, 0.4) 0%, transparent 45%),
+            radial-gradient(circle at 84% 20%, rgba(20, 184, 166, 0.3) 0%, transparent 42%),
+            radial-gradient(circle at 50% 90%, rgba(168, 85, 247, 0.26) 0%, transparent 50%);
           background-size: 24px 24px, 100% 100%, 100% 100%, 100% 100%;
           display: flex;
           flex-direction: column;
@@ -335,6 +337,15 @@
           font-size: 11px;
           font-family: "Geist", "Segoe UI", system-ui, sans-serif;
           -webkit-font-smoothing: antialiased;
+        }
+        .overlay[data-theme="light"] {
+          background-color: #f4f6fb;
+          background-image:
+            radial-gradient(rgba(15, 23, 42, 0.09) 1px, transparent 1px),
+            radial-gradient(circle at 14% 12%, rgba(99, 102, 241, 0.14) 0%, transparent 42%),
+            radial-gradient(circle at 86% 18%, rgba(14, 165, 233, 0.13) 0%, transparent 40%),
+            radial-gradient(circle at 52% 92%, rgba(168, 85, 247, 0.11) 0%, transparent 48%);
+          color: #0f172a;
         }
         .pane-dim,
         .pane-bp,
@@ -349,8 +360,12 @@
           align-items: center;
           gap: 6px;
           padding: 8px 14px;
-          background: rgba(13, 16, 26, 0.9);
+          background: rgba(13, 16, 26, 0.92);
           border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .overlay[data-theme="light"] .bar {
+          background: rgba(255, 255, 255, 0.92);
+          border-bottom-color: rgba(15, 23, 42, 0.1);
         }
         .sep {
           width: 1px;
@@ -358,8 +373,14 @@
           background: rgba(255, 255, 255, 0.12);
           margin: 0 2px;
         }
+        .overlay[data-theme="light"] .sep {
+          background: rgba(15, 23, 42, 0.12);
+        }
         .dim {
           color: #94a3b8;
+        }
+        .overlay[data-theme="light"] .dim {
+          color: #64748b;
         }
         button {
           appearance: none;
@@ -372,6 +393,9 @@
           padding: 4px 8px;
           border-radius: 6px;
           cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
         }
         button:hover {
           background: rgba(255, 255, 255, 0.12);
@@ -380,6 +404,19 @@
           background: rgba(56, 189, 248, 0.2);
           border-color: rgba(56, 189, 248, 0.55);
           color: #7dd3fc;
+        }
+        .overlay[data-theme="light"] button {
+          border-color: rgba(15, 23, 42, 0.12);
+          background: rgba(15, 23, 42, 0.035);
+          color: #1e293b;
+        }
+        .overlay[data-theme="light"] button:hover {
+          background: rgba(15, 23, 42, 0.08);
+        }
+        .overlay[data-theme="light"] button.active {
+          background: rgba(79, 70, 229, 0.12);
+          border-color: rgba(79, 70, 229, 0.45);
+          color: #4338ca;
         }
         input {
           width: 56px;
@@ -391,6 +428,11 @@
           padding: 3px 6px;
           text-align: center;
         }
+        .overlay[data-theme="light"] input {
+          background: #ffffff;
+          border-color: rgba(15, 23, 42, 0.16);
+          color: #0f172a;
+        }
         .spacer {
           flex: 1;
         }
@@ -398,8 +440,8 @@
           flex: 1;
           overflow: auto;
           display: flex;
-          align-items: flex-start;
-          justify-content: center;
+          align-items: safe center;
+          justify-content: safe center;
           gap: 24px;
           padding: 20px 24px;
         }
@@ -416,15 +458,31 @@
           font-size: 11px;
           color: #cbd5e1;
         }
+        .overlay[data-theme="light"] .pane-head {
+          color: #475569;
+        }
         .pane-name {
           font-weight: 700;
           color: #f8fafc;
         }
+        .overlay[data-theme="light"] .pane-name {
+          color: #0f172a;
+        }
         .pane-bp {
           font-weight: 700;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.55);
+          font-size: 10px;
+        }
+        .overlay[data-theme="light"] .pane-bp {
+          background: rgba(15, 23, 42, 0.86);
         }
         .pane-dim {
           color: #94a3b8;
+        }
+        .overlay[data-theme="light"] .pane-dim {
+          color: #64748b;
         }
         .pane-pop {
           margin-left: auto;
@@ -440,6 +498,12 @@
             0 20px 48px rgba(0, 0, 0, 0.55),
             0 0 0 1px rgba(148, 163, 184, 0.12);
         }
+        .overlay[data-theme="light"] .frame-box {
+          border-color: rgba(15, 23, 42, 0.1);
+          box-shadow:
+            0 24px 60px rgba(15, 23, 42, 0.14),
+            0 4px 16px rgba(15, 23, 42, 0.06);
+        }
         iframe {
           border: none;
           display: block;
@@ -449,19 +513,29 @@
           padding: 5px 14px;
           font-size: 10px;
           color: #94a3b8;
-          background: #0e1019;
+          background: rgba(14, 16, 25, 0.92);
           border-top: 1px solid rgba(255, 255, 255, 0.08);
           display: flex;
           justify-content: space-between;
           gap: 12px;
+        }
+        .overlay[data-theme="light"] .hint {
+          color: #64748b;
+          background: rgba(255, 255, 255, 0.92);
+          border-top-color: rgba(15, 23, 42, 0.08);
         }
         .close {
           background: rgba(239, 68, 68, 0.16);
           border-color: rgba(248, 113, 113, 0.4);
           color: #fca5a5;
         }
+        .overlay[data-theme="light"] .close {
+          background: rgba(239, 68, 68, 0.1);
+          border-color: rgba(220, 38, 38, 0.3);
+          color: #dc2626;
+        }
       </style>
-      <div class="overlay" role="dialog" aria-modal="true" aria-label="Responsive Viewport Studio">
+      <div class="overlay" data-theme="${studioTheme}" role="dialog" aria-modal="true" aria-label="Responsive Viewport Studio">
         <div class="bar">
           ${presetButtons}
           <span class="sep"></span>
@@ -476,6 +550,7 @@
           <button type="button" data-el="fitBtn">Fit</button>
           <button type="button" data-el="reloadBtn" title="Reload preview panes">⟳ Reload</button>
           <button type="button" data-el="popBtn" title="Open active viewport in a real resized popup window (works when iframes are blocked)">↗ Win</button>
+          <button type="button" data-el="themeBtn" aria-label="Toggle light and dark studio background" title="Switch Light / Dark studio background"></button>
           <span class="spacer"></span>
           <button type="button" class="close" data-el="closeBtn" aria-label="Close Viewport Studio (Esc)">Esc ×</button>
         </div>
@@ -535,6 +610,23 @@
     studioShadow.querySelector('[data-el="popBtn"]').addEventListener('click', () => {
       const d = getActiveDimensions();
       openPopupViewport(d.w, d.h);
+    });
+
+    const overlayEl = studioShadow.querySelector('.overlay');
+    const themeBtn = studioShadow.querySelector('[data-el="themeBtn"]');
+    const syncThemeBtn = () => {
+      const isLight = studioTheme === 'light';
+      overlayEl.setAttribute('data-theme', studioTheme);
+      themeBtn.innerHTML = isLight
+        ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> Dark'
+        : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg> Light';
+      themeBtn.setAttribute('aria-pressed', String(isLight));
+    };
+    syncThemeBtn();
+    themeBtn.addEventListener('click', () => {
+      studioTheme = studioTheme === 'light' ? 'dark' : 'light';
+      GM_setValue(STORAGE_KEY_STUDIO_THEME, studioTheme);
+      syncThemeBtn();
     });
 
     studioShadow.querySelector('[data-el="closeBtn"]').addEventListener('click', closeStudio);
@@ -690,7 +782,7 @@
           color: #a1a1aa;
         }
       </style>
-      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.1.1">
+      <div class="hud" role="region" aria-label="Frontend Developer HUD" title="Frontend Dev HUD v2.2.0">
         <span class="env">${env.label}</span>
         <span class="sep">|</span>
         <span class="dot" data-el="dot"></span>
