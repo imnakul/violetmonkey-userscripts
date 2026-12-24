@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Frontend Dev HUD (Inspect + Viewports + Audit + Review)
 // @namespace    https://github.com/imnakul/violetmonkey-userscripts
-// @version      3.1.0
-// @description  Frontend dev toolkit for any website (hidden until you turn it on with Alt+Shift+D). Collapsible side panel that survives reloads, element inspector with padding/margin/gap indicators, live tweaks, review notes, Copy for AI, synced Viewport Studio with switchable backgrounds, page audit, style summary, tab order and content stress test.
+// @version      3.2.0
+// @description  Frontend dev toolkit for any website (hidden until you turn it on with Alt+Shift+D). Collapsible side panel that survives reloads, element inspector with padding/margin/gap indicators, live tweaks by typing or with sliders, review notes, Copy for AI, synced Viewport Studio with switchable backgrounds, page audit, style summary, tab order and content stress test.
 // @author       Nakul Srivastava
 // @license      MIT
 // @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
@@ -25,7 +25,7 @@
   if (window.top !== window.self) return;
   if (!document.body || !document.documentElement.style) return;
 
-  const VERSION = '3.1.0';
+  const VERSION = '3.2.0';
 
   // ---------------------------------------------------------------------------
   // Constants
@@ -80,6 +80,8 @@
     side: 'right',
     tab: 'inspect',
     spacingBase: 4,
+    tweakMode: 'written',
+    guides: true,
     bg: 'graphite',
     blur: 24,
     brightness: 70,
@@ -250,6 +252,9 @@
   let hoverEl = null;
   let pins = [];
   let flash = null;
+  let tweaking = false; // guides step aside once you change the selected element
+  let keepGuides = false; // you asked for them back while tweaking
+  let sideModes = {}; // how padding and margin sliders are split, until you pick another element
   let tabOrderOn = false;
   let tabEls = [];
   let stressMode = '';
@@ -988,6 +993,8 @@
   // Live tweaks
   // ---------------------------------------------------------------------------
 
+  const GUIDES_LABEL = 'Guides on the element';
+
   const originalInline = new WeakMap(); // element → { prop: { value, priority } }
   const changeEls = new Map(); // change id → element
 
@@ -1018,21 +1025,25 @@
     return change;
   }
 
-  function tweak(el, prop, value) {
+  // `dragging` applies the value but leaves saving and tidying up to the end of the drag.
+  function tweak(el, prop, value, dragging) {
     const change = changeFor(el, true);
     if (!change.props[prop]) change.props[prop] = { from: readTweakable(el, prop), to: value };
     change.props[prop].to = value;
     const targets = [el, ...twinsOf(el)];
-    if (change.props[prop].from === value) {
+    if (change.props[prop].from === value && !dragging) {
       targets.forEach((t) => restoreStyle(t, prop));
       delete change.props[prop];
       if (!Object.keys(change.props).length) review.changes = review.changes.filter((c) => c !== change);
     } else {
       targets.forEach((t) => applyStyle(t, prop, value));
     }
+    if (!keepGuides) tweaking = true;
+    syncGuides();
+    markDirty();
+    if (dragging) return;
     saveReview();
     renderCounts();
-    markDirty();
   }
 
   function readTweakable(el, prop) {
@@ -1241,17 +1252,40 @@
   function setInspecting(on) {
     inspecting = on;
     hoverEl = null;
+    if (on) tweaking = false;
     syncDocEffects();
     renderAll();
     kick();
   }
 
+  function guidesShown() {
+    return prefs.guides && !tweaking;
+  }
+
+  // Updates the switch alone, so a slider being dragged is not replaced.
+  function syncGuides() {
+    const row = root && root.querySelector(`[data-k="${GUIDES_LABEL}"]`);
+    if (row) row.setAttribute('aria-checked', String(guidesShown()));
+  }
+
+  function setGuides(on) {
+    if (on !== prefs.guides) setPref('guides', on);
+    tweaking = false;
+    keepGuides = on;
+    syncGuides();
+    markDirty();
+  }
+
   function select(el, add) {
+    tweaking = false;
+    keepGuides = false;
+    sideModes = {};
     if (add && pins.includes(el)) pins = pins.filter((p) => p !== el);
     else if (add) pins = [...pins.filter((p) => p.ownerDocument === el.ownerDocument), el];
     else pins = [el];
     if (view !== 'panel') setView('panel');
     if (prefs.tab !== 'inspect') setPref('tab', 'inspect');
+    if (!prefs.guides && pins.includes(el)) highlight([el]); // a short flash still shows what you picked
     markDirty();
     renderAll();
   }
@@ -1326,7 +1360,10 @@
       pins = pins.filter(isLive);
       renderPanel();
     }
-    const showPins = view === 'panel' || inspecting ? pins : [];
+    const showPins = guidesShown() && (view === 'panel' || inspecting) ? pins : [];
+    // While tweaking, moving the mouse over the element must not cover it either.
+    const el = selected();
+    if (hoverEl && el && !guidesShown() && (hoverEl === el || (tweaking && (hoverEl.contains(el) || el.contains(hoverEl))))) hoverEl = null;
     const notes = noteTargets();
     const tabs = tabOrderOn ? tabEls.filter(isLive) : [];
     const keepGoing =
@@ -1388,7 +1425,7 @@
         group.append(mark('hover', g.x, g.y, g.w, g.h));
         drawDistance(group, geo.get(main), g);
       } else {
-        drawBox(group, hoverEl, g);
+        if (guidesShown()) drawBox(group, hoverEl, g);
         group.append(mark('hover', g.x, g.y, g.w, g.h));
       }
       tips.push(tipFor(hoverEl, g));
@@ -2678,7 +2715,9 @@
           { class: 'hint' },
           inspecting
             ? 'Click to select, then hover another element to see the distance. Shift+click selects more. Up and down arrows move to the parent or child.'
-            : 'Hover any element to see its padding, margin and gaps.'
+            : el
+              ? 'Hover any element to see its padding, margin and gaps.'
+              : 'Hover any element to see its padding, margin and gaps. Click one to tweak its spacing, radius, text and colours.'
         )
       ),
       el ? selectedSections(el) : '',
@@ -2709,12 +2748,11 @@
       refill(readouts, readoutLines(el));
       undo.hidden = !changeFor(el, false);
     };
-    const change = (prop) => (value) => {
-      tweak(el, prop, value);
+    const change = (prop) => (value, dragging) => {
+      tweak(el, prop, value, dragging);
       refresh();
     };
-    const cs = styleOf(el);
-    const hasGap = /flex|grid/.test(cs.display);
+    const visual = prefs.tweakMode === 'visual';
     refresh();
     const note = h('textarea', {
       rows: 2, 'data-k': 'note', value: noteDraft, oninput: (e) => { noteDraft = e.target.value; }, placeholder: 'What should change here?', 'aria-label': 'Review note',
@@ -2752,28 +2790,136 @@
             renderPanel();
           })
         ),
-        boxEditor(el, change),
         readouts,
         copyButton('Copy for AI', () => pins.map(describeForAi).join('\n\n'), pins.length > 1 ? `Copied ${pins.length} elements` : 'Copied for AI', { cls: 'primary wide' })
       ),
-      section(
-        'Tweak',
+      h(
+        'section',
+        {},
         h(
           'div',
-          { class: 'fields' },
-          numberField('Font size', el, 'font-size', change, 1),
-          numberField('Line height', el, 'line-height', change, 1),
-          weightField(el, change),
-          numberField('Radius', el, 'border-radius', change, 0),
-          hasGap ? numberField('Gap', el, 'gap', change, 0) : '',
-          colorField('Text', el, 'color', change),
-          colorField('Background', el, 'background-color', change)
+          { class: 'line' },
+          h('h3', { class: 'grow' }, 'Tweak'),
+          h('div', { class: 'mode' }, choices('Tweak with', [['written', 'Written'], ['visual', 'Visual']], prefs.tweakMode, (mode) => {
+            setPref('tweakMode', mode);
+            renderPanel();
+          }))
         ),
+        toggleRow(GUIDES_LABEL, guidesShown(), () => setGuides(!guidesShown()), 'Hides while you tweak. Alt+Shift+H'),
+        visual ? visualFields(el, change) : writtenFields(el, change),
         undo
       ),
       section('Review note', note, button('Save note', save, { cls: 'wide', tip: 'Save note', keys: 'Ctrl+Enter' })),
       pair.length === 2 ? compareSection(pair[0], pair[1]) : '',
     ];
+  }
+
+  function hasGap(el) {
+    return /flex|grid/.test(styleOf(el).display);
+  }
+
+  function writtenFields(el, change) {
+    return [
+      boxEditor(el, change),
+      h(
+        'div',
+        { class: 'fields' },
+        numberField('Font size', el, 'font-size', change, 1),
+        numberField('Line height', el, 'line-height', change, 1),
+        weightField(el, change),
+        numberField('Radius', el, 'border-radius', change, 0),
+        hasGap(el) ? numberField('Gap', el, 'gap', change, 0) : '',
+        colorField('Text', el, 'color', change),
+        colorField('Background', el, 'background-color', change)
+      ),
+    ];
+  }
+
+  // The same values as sliders, each with its number beside it.
+  function visualFields(el, change) {
+    const { margin, padding } = boxOf(el);
+    const rect = el.getBoundingClientRect();
+    const fontSize = px(readTweakable(el, 'font-size'));
+    const lineHeight = readTweakable(el, 'line-height');
+    const length = (label, prop, value, min, max, start) =>
+      sliderField(label, { value, start, min, max, onvalue: (n, dragging) => change(prop)(`${n}px`, dragging) });
+    return [
+      sideSliders('padding', padding, 0, change),
+      sideSliders('margin', margin, -64, change),
+      h(
+        'div',
+        { class: 'dials' },
+        length('Radius', 'border-radius', lengthOf(el, 'border-radius'), 0, clamp(Math.ceil(Math.min(rect.width, rect.height) / 2), 16, 200)),
+        hasGap(el) ? length('Gap', 'gap', lengthOf(el, 'gap'), 0, 96) : '',
+        length('Font size', 'font-size', round(fontSize), 8, Math.max(72, Math.ceil(fontSize * 1.5))),
+        length('Line height', 'line-height', lineHeight === 'normal' ? '' : round(px(lineHeight)), 8, Math.max(96, Math.ceil(fontSize * 2.5)), round(fontSize * 1.2)),
+        sliderField('Weight', { value: Number(styleOf(el).fontWeight), min: 100, max: 900, step: 100, onvalue: (n, dragging) => change('font-weight')(String(n), dragging) })
+      ),
+      h('div', { class: 'fields' }, colorField('Text', el, 'color', change), colorField('Background', el, 'background-color', change)),
+    ];
+  }
+
+  // Padding or margin as one, two or four sliders. Starts with the fewest that match the element.
+  function sideSliders(name, box, min, change) {
+    const pairs = box.top === box.bottom && box.left === box.right;
+    const mode = sideModes[name] || (pairs ? (box.top === box.left ? 'all' : 'pairs') : 'each');
+    const rows = {
+      all: [['All sides', SIDES]],
+      pairs: [['Top, bottom', ['top', 'bottom']], ['Left, right', ['left', 'right']]],
+      each: SIDES.map((s) => [s[0].toUpperCase() + s.slice(1), [s]]),
+    }[mode];
+    const max = Math.max(96, ...SIDES.map((s) => Math.ceil(box[s] * 1.25)));
+    return h(
+      'div',
+      { class: 'dials', role: 'group', 'aria-label': name },
+      h(
+        'div',
+        { class: 'line' },
+        h('span', { class: `grow key ${name}-key` }, name[0].toUpperCase() + name.slice(1)),
+        h('div', { class: 'mode' }, choices(`${name} sides`, [['all', 'All'], ['pairs', 'Pairs'], ['each', 'Each']], mode, (next) => {
+          sideModes[name] = next;
+          renderPanel();
+        }))
+      ),
+      rows.map(([label, sides]) => {
+        const values = sides.map((s) => round(box[s]));
+        const same = values.every((v) => v === values[0]);
+        return sliderField(label, {
+          name: `${name} ${sides.length === 1 ? sides[0] : label.toLowerCase()}`,
+          value: same ? values[0] : '',
+          empty: 'mixed',
+          start: Math.max(...values),
+          min: Math.min(min, ...values),
+          max,
+          numberMin: min < 0 ? -999 : 0,
+          onvalue: (n, dragging) => sides.forEach((s) => change(`${name}-${s}`)(`${n}px`, dragging)),
+        });
+      })
+    );
+  }
+
+  // A slider and a number that follow each other. Typed numbers may go past the end of the slider.
+  function sliderField(label, { name = label, value, start = value, min, max, step = 1, numberMin = min, empty = 'auto', onvalue }) {
+    const number = stepInput(value, name, numberMin, (n) => {
+      range.value = n;
+      fill();
+      onvalue(n);
+    }, '', step);
+    if (value === '') number.placeholder = empty;
+    const slide = (dragging) => {
+      const n = Number(range.value);
+      number.show(n);
+      fill();
+      onvalue(n, dragging);
+    };
+    const range = h('input', {
+      type: 'range', min, max, step, value: start, class: 'dial', 'data-k': `${name} slider`, 'aria-label': name,
+      oninput: () => slide(true),
+      onchange: () => slide(false),
+    });
+    const fill = () => range.style.setProperty('--p', String((Number(range.value) - min) / (max - min || 1)));
+    fill();
+    return h('div', { class: 'dial-row' }, h('span', { 'aria-hidden': 'true' }, label), range, number);
   }
 
   function readoutLines(el) {
@@ -2803,11 +2949,15 @@
     return ring('margin', margin, ring('padding', padding, h('div', { class: 'core mono' }, `${round(rect.width)}×${round(rect.height)}`)));
   }
 
-  function stepInput(value, label, min, onvalue, cls) {
+  function stepInput(value, label, min, onvalue, cls, step = 1) {
     const input = h('input', {
       type: 'text', inputmode: 'decimal', class: `num-in mono ${cls || ''}`, value, 'aria-label': label, 'data-tip': cls ? label : null, 'data-k': label, spellcheck: 'false',
     });
     let last = value;
+    input.show = (n) => {
+      last = n;
+      input.value = n;
+    };
     const commit = (n) => {
       if (!Number.isFinite(n)) {
         input.value = last;
@@ -2826,14 +2976,20 @@
       if (e.key === 'Enter') input.blur();
       if (!direction) return;
       e.preventDefault();
-      commit((Number(input.value) || 0) + direction * (e.shiftKey ? 10 : 1));
+      commit((Number(input.value) || 0) + direction * step * (e.shiftKey && step === 1 ? 10 : 1));
     });
     return input;
   }
 
-  function numberField(label, el, prop, change, min) {
+  // A percentage radius is shown as the pixels it works out to.
+  function lengthOf(el, prop) {
     const raw = readTweakable(el, prop);
-    const value = raw === 'normal' ? '' : round(px(raw));
+    if (raw === 'normal') return '';
+    return round(raw.endsWith('%') ? (px(raw) / 100) * el.getBoundingClientRect().width : px(raw));
+  }
+
+  function numberField(label, el, prop, change, min) {
+    const value = lengthOf(el, prop);
     const input = stepInput(value, label, min, (n) => change(prop)(`${n}px`));
     if (value === '') input.placeholder = 'auto';
     return h('label', { class: 'field' }, h('span', {}, label), input);
@@ -3335,6 +3491,7 @@
     KeyV: () => toggleStudio(),
     KeyO: () => needHud(() => setOutlines(!outlinesOn)),
     KeyG: () => needHud(() => setGrid(!gridOn)),
+    KeyH: () => needHud(() => setGuides(!guidesShown())),
   };
 
   function needHud(run) {
@@ -3489,12 +3646,19 @@
     .badge.note { background: #c81e66; }
     .badge.tab { transform: none; }
     .badge.still { position: static; transform: none; box-shadow: none; flex: none; }
+    /* Glass: darkens what is behind it, so the text stays readable on white pages too */
+    .tip, .hint-tip {
+      background: rgba(24, 25, 27, 0.6); backdrop-filter: blur(14px) saturate(1.7) brightness(0.65); -webkit-backdrop-filter: blur(14px) saturate(1.7) brightness(0.65);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 8px 24px rgba(0, 0, 0, 0.24);
+    }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .tip, .hint-tip { background: #1b1b1b; } }
+    @media (prefers-reduced-transparency: reduce) { .tip, .hint-tip { background: #1b1b1b; backdrop-filter: none; -webkit-backdrop-filter: none; } }
     .tip {
-      position: absolute; max-width: 340px; padding: 6px 9px; border-radius: 7px; background: #1b1b1b; color: #d6d6d6;
-      font: 400 12px/1.45 var(--code); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3); white-space: nowrap; overflow: hidden;
+      position: absolute; max-width: 340px; padding: 7px 10px; border-radius: 9px; color: #ebebeb;
+      font: 400 12px/1.45 var(--code); white-space: nowrap; overflow: hidden;
     }
     .tip div { overflow: hidden; text-overflow: ellipsis; }
-    .tip-name { color: #8fd6ff; font-weight: 600; }
+    .tip-name { color: #a8dfff; font-weight: 600; }
     .tip-name span { color: #ffffff; margin-left: 8px; }
 
     /* Pill */
@@ -3587,6 +3751,29 @@
     .field { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); min-width: 0; }
     .field.full { grid-column: 1 / -1; }
     .field .num-in, .field select { width: 60px; text-align: right; color: var(--text); }
+    .mode { flex: none; }
+    .mode .btn { padding: 0 10px; }
+    .dials { display: grid; gap: 4px; }
+    .dials + .dials { margin-top: 6px; }
+    .key { display: flex; align-items: center; gap: 7px; }
+    .key::before { content: ""; width: 9px; height: 9px; border-radius: 3px; }
+    .padding-key::before { background: rgb(120, 190, 110); }
+    .margin-key::before { background: rgb(246, 162, 84); }
+    .dial-row { display: grid; grid-template-columns: 78px 1fr 54px; align-items: center; gap: 10px; min-height: 28px; color: var(--text-2); }
+    .dial-row .num-in { width: 100%; text-align: right; color: var(--text); }
+    .dial { appearance: none; -webkit-appearance: none; width: 100%; height: 28px; margin: 0; cursor: pointer; border-radius: 6px; --fill: linear-gradient(var(--accent), var(--accent)) 0 50% / calc(8px + (100% - 16px) * var(--p)) 100% no-repeat var(--line-strong); }
+    .dial::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--fill); }
+    .dial::-moz-range-track { height: 4px; border-radius: 2px; background: var(--fill); }
+    .dial::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #ffffff;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform var(--press) var(--ease-out);
+    }
+    .dial::-moz-range-thumb {
+      width: 16px; height: 16px; border: 0; border-radius: 50%; background: #ffffff;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform var(--press) var(--ease-out);
+    }
+    .dial:active::-webkit-slider-thumb { transform: scale(1.12); }
+    .dial:active::-moz-range-thumb { transform: scale(1.12); }
     .color { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .ring { position: relative; display: grid; grid-template: 26px auto 26px / 46px 1fr 46px; place-items: center; border-radius: 8px; }
     .ring.margin { background: rgba(246, 162, 84, 0.2); outline: 1px dashed rgba(246, 162, 84, 0.6); outline-offset: -1px; }
@@ -3633,13 +3820,13 @@
     .menu-line { height: 1px; margin: 5px 8px; background: var(--line); }
     .hint-tip {
       position: fixed; left: 0; top: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 260px; padding: 5px 8px; border-radius: 6px;
-      background: #2b2b2b; color: #ffffff; font-size: 12px; line-height: 1.35; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.28);
+      color: #ffffff; font-size: 12px; line-height: 1.35;
       pointer-events: none; opacity: 0; visibility: hidden; transform: scale(0.97);
       transition: opacity 100ms var(--ease-out), transform 100ms var(--ease-out), visibility 100ms;
     }
     .hint-tip.show { opacity: 1; visibility: visible; transform: none; transition-duration: 140ms; }
     .hint-tip[data-instant] { transition-duration: 0ms; }
-    kbd { flex: none; color: #b8b8b8; font: 500 12px/1.4 var(--code); white-space: nowrap; }
+    kbd { flex: none; color: #d6d6d6; font: 500 12px/1.4 var(--code); white-space: nowrap; }
     .toast {
       position: fixed; left: 50%; bottom: 20px; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); padding: 8px 12px; min-height: 40px;
       border-radius: 10px; background: #1b1b1b; color: #ffffff; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.3);
@@ -3732,6 +3919,7 @@
       .btn, .choices .btn, .chip, .toggle, .menu-item { min-height: 40px; }
       .btn.icon { width: 40px; }
       .tab { height: 44px; }
+      .dial, .dial-row { min-height: 40px; }
     }
 
     /* Backgrounds */
