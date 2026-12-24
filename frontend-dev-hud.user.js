@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Frontend Dev HUD (Inspect + Viewports + Audit + Review)
 // @namespace    https://github.com/imnakul/violetmonkey-userscripts
-// @version      3.0.0
+// @version      3.1.0
 // @description  Frontend dev toolkit for any website (hidden until you turn it on with Alt+Shift+D). Collapsible side panel that survives reloads, element inspector with padding/margin/gap indicators, live tweaks, review notes, Copy for AI, synced Viewport Studio with switchable backgrounds, page audit, style summary, tab order and content stress test.
 // @author       Nakul Srivastava
+// @license      MIT
 // @homepageURL  https://github.com/imnakul/violetmonkey-userscripts
+// @supportURL   https://github.com/imnakul/violetmonkey-userscripts/issues
 // @updateURL    https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js
 // @downloadURL  https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js
 // @match        *://*/*
@@ -23,7 +25,7 @@
   if (window.top !== window.self) return;
   if (!document.body || !document.documentElement.style) return;
 
-  const VERSION = '3.0.0';
+  const VERSION = '3.1.0';
 
   // ---------------------------------------------------------------------------
   // Constants
@@ -127,7 +129,9 @@
     trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6'],
     dropper: ['M2 22l1-1h3l9-9', 'M3 21v-3l9-9', 'M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4z'],
     external: ['M15 3h6v6', 'M10 14L21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'],
-    rotate: ['M23 4v6h-6', 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10'],
+    reload: ['M23 4v6h-6', 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10'],
+    rotate: ['M12 5H6a2 2 0 0 0-2 2v3', 'M9 8l3-3-3-3', 'M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2'],
+    chevron: ['M9 6l6 6-6 6'],
     outlines: ['M3 3h18v18H3z', 'M8 8h8v8H8z'],
     grid: ['M3 3h18v18H3z', 'M9 3v18', 'M15 3v18'],
     up: ['M12 19V5', 'M5 12l7-7 7 7'],
@@ -256,17 +260,39 @@
   // Small helpers
   // ---------------------------------------------------------------------------
 
+  // Listeners look their handler up here, so updating a control in place can swap it.
+  const handlers = new WeakMap();
+
+  function runHandler(e) {
+    const own = handlers.get(e.currentTarget);
+    if (own && own[e.type]) own[e.type](e);
+  }
+
+  function setHandlers(el, own) {
+    handlers.set(el, own);
+    for (const type of Object.keys(own)) el.addEventListener(type, runHandler);
+  }
+
+  // Marks elements that code keeps a reference to. They are swapped whole, never updated in place.
+  const live = new WeakSet();
+  function keep(el) {
+    live.add(el);
+    return el;
+  }
+
   // Builds elements without innerHTML, which strict sites block (Trusted Types).
   function h(tag, props, ...children) {
     const el = document.createElement(tag);
+    const own = {};
     for (const [key, value] of Object.entries(props || {})) {
       if (value === null || value === undefined || value === false) continue;
-      if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+      if (key.startsWith('on')) own[key.slice(2)] = value;
       else if (key === 'style') {
         for (const [p, v] of Object.entries(value)) el.style.setProperty(p, v);
       } else if (key === 'value') el.value = value;
       else el.setAttribute(key, value === true ? '' : String(value));
     }
+    setHandlers(el, own);
     for (const child of children.flat(Infinity)) {
       if (child === null || child === undefined || child === false) continue;
       el.append(child.nodeType ? child : String(child));
@@ -279,7 +305,7 @@
     const svg = document.createElementNS(ns, 'svg');
     const attrs = {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+      'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
     };
     for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
     for (const d of ICONS[name]) {
@@ -330,8 +356,12 @@
     return Boolean(hostEl) && event.composedPath().includes(hostEl);
   }
 
-  function copyText(text, message) {
-    const done = () => toast(message);
+  // With a button, the confirmation shows on the button itself. Otherwise it's a toast.
+  function copyText(text, message, el) {
+    const done = () => {
+      if (el) showCopied(el, message);
+      else toast(message);
+    };
     if (typeof GM_setClipboard === 'function') {
       GM_setClipboard(text, 'text/plain');
       done();
@@ -346,10 +376,22 @@
       .then(done, () => toast("Couldn't copy. This page blocks clipboard access."));
   }
 
+  const copiedTimers = new WeakMap();
+  function showCopied(el, message) {
+    clearTimeout(copiedTimers.get(el));
+    el.dataset.copied = '';
+    if (ui.say) ui.say.textContent = message;
+    copiedTimers.set(el, setTimeout(() => {
+      delete el.dataset.copied;
+      if (ui.say) ui.say.textContent = '';
+    }, 1500));
+  }
+
   let toastTimer = 0;
+  let toastLeft = 0;
+  let toastFrom = 0;
   function toast(message, action) {
     if (!ui.toast) return;
-    clearTimeout(toastTimer);
     ui.toast.replaceChildren(
       h('span', {}, message),
       action
@@ -357,11 +399,83 @@
         : ''
     );
     ui.toast.classList.add('show');
-    toastTimer = setTimeout(hideToast, action ? 7000 : 2600);
+    toastLeft = action ? 7000 : 2600;
+    runToast();
+  }
+
+  function runToast() {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+    if (!toastLeft || document.hidden) return;
+    toastFrom = Date.now();
+    toastTimer = setTimeout(hideToast, toastLeft);
+  }
+
+  // Time stops while you point at the toast or look at another tab, so Undo can't slip away.
+  function holdToast() {
+    if (!toastTimer) return;
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+    toastLeft = Math.max(1500, toastLeft - (Date.now() - toastFrom));
+  }
+
+  function onPageShown() {
+    if (document.hidden) holdToast();
+    else runToast();
   }
 
   function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+    toastLeft = 0;
     if (ui.toast) ui.toast.classList.remove('show');
+  }
+
+  // --- Tooltips: a short wait for the first one, none for its neighbours ---
+
+  const TIP_WAIT = 450;
+  let tipTimer = 0;
+  let tipOwner = null;
+  let tipClosedAt = 0;
+
+  function hideTip() {
+    clearTimeout(tipTimer);
+    if (!ui.hint || !ui.hint.classList.contains('show')) return;
+    ui.hint.classList.remove('show');
+    tipClosedAt = Date.now();
+  }
+
+  function showTip(el, instant) {
+    if (!ui.hint || !el.isConnected) return;
+    const { tip, keys } = el.dataset;
+    ui.hint.replaceChildren(h('span', {}, tip), keys ? h('kbd', {}, keys) : '');
+    ui.hint.toggleAttribute('data-instant', instant);
+    const box = el.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: hgt } = ui.hint;
+    const above = box.top - hgt - 6 >= 8;
+    const middle = box.left + box.width / 2;
+    const left = clamp(middle - w / 2, 8, Math.max(8, window.innerWidth - w - 8));
+    ui.hint.style.left = `${left}px`;
+    ui.hint.style.top = `${above ? box.top - hgt - 6 : box.bottom + 6}px`;
+    ui.hint.style.transformOrigin = `${middle - left}px ${above ? '100%' : '0'}`;
+    ui.hint.classList.add('show');
+  }
+
+  function wantTip(e) {
+    if (e.pointerType === 'touch') return;
+    const el = e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (el === tipOwner) return;
+    hideTip();
+    tipOwner = el;
+    if (!el || (e.type === 'focusin' && !el.matches(':focus-visible'))) return;
+    if (Date.now() - tipClosedAt < 300) showTip(el, true);
+    else tipTimer = setTimeout(() => showTip(el, false), TIP_WAIT);
+  }
+
+  function leaveTip(e) {
+    if (e.relatedTarget && root && root.contains(e.relatedTarget)) return;
+    hideTip();
+    tipOwner = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1453,7 +1567,10 @@
       // Work in small batches so the page stays responsive.
       if (i && i % 300 === 0) {
         audit.progress = Math.round((i / els.length) * 100);
-        if (ui.progress) ui.progress.textContent = `Checking… ${audit.progress}%`;
+        if (ui.progress) {
+          ui.progress.textContent = `Checking… ${audit.progress}%`;
+          ui.progress.style.setProperty('--p', String(audit.progress / 100));
+        }
         await pause();
         if (run !== auditRun || !visible) return;
       }
@@ -1677,8 +1794,8 @@
         pane.dim,
         h(
           'button',
-          { type: 'button', class: 'btn icon', 'aria-label': 'Open this size in a real window', title: 'Open in a real window', onclick: () => openPopup(pane.size.w, pane.size.h) },
-          icon('external', 12)
+          { type: 'button', class: 'btn icon', 'aria-label': 'Open this size in a real window', 'data-tip': 'Open in a real window', onclick: () => openPopup(pane.size.w, pane.size.h) },
+          icon('external', 14)
         )
       ),
       pane.device
@@ -1689,12 +1806,19 @@
 
   function renderPaneState(pane) {
     const messages = {
-      loading: ['Loading preview…'],
       blocked: ["This site doesn't allow previews inside a page", 'Open it in a real window at this size instead.'],
     };
+    const loading = pane.state === 'loading';
     const [title, body] = messages[pane.state] || [];
-    pane.message.hidden = !title;
-    pane.message.classList.toggle('loading', pane.state === 'loading');
+    pane.message.hidden = !title && !loading;
+    pane.message.classList.toggle('loading', loading);
+    if (loading) {
+      pane.message.replaceChildren(
+        h('span', { class: 'sr' }, 'Loading preview…'),
+        h('div', { class: 'skeleton', 'aria-hidden': 'true' }, ['nav', 'title', 'line', 'line short', 'block'].map((part) => h('i', { class: part })))
+      );
+      return;
+    }
     pane.message.replaceChildren(
       ...(title ? [h('strong', {}, title)] : []),
       ...(body
@@ -1727,6 +1851,7 @@
         renderStudioBar();
       },
       onpointerdown: (e) => {
+        if (e.button !== 0 || root.querySelector('.rz.held')) return; // one finger at a time
         e.preventDefault();
         const handle = e.currentTarget;
         handle.setPointerCapture(e.pointerId);
@@ -1736,16 +1861,21 @@
         const pullX = ui.stage.scrollWidth > ui.stage.clientWidth ? 1 : 2;
         const pullY = ui.stage.scrollHeight > ui.stage.clientHeight ? 1 : 2;
         root.classList.add('dragging');
+        handle.classList.add('held');
         const onMove = (ev) => {
           const dw = edge === 's' ? 0 : ((ev.clientX - start.x) * pullX) / scale;
           const dh = edge === 'e' ? 0 : ((ev.clientY - start.y) * pullY) / scale;
           resizePane(pane, start.w + dw, start.h + dh);
           layoutStudio(scale);
+          // Past a limit the handle still gives a little, then springs back when you let go.
+          handle.style.transform = `translate(${give(start.w + dw, 240, 3840)}px, ${give(start.h + dh, 240, 2400)}px)`;
         };
         const onUp = () => {
           handle.removeEventListener('pointermove', onMove);
           handle.removeEventListener('pointerup', onUp);
           handle.removeEventListener('pointercancel', onUp);
+          handle.classList.remove('held');
+          handle.style.transform = '';
           if (root) root.classList.remove('dragging');
           layoutStudio();
           renderStudioBar();
@@ -1755,6 +1885,12 @@
         handle.addEventListener('pointercancel', onUp);
       },
     });
+  }
+
+  // The further past the limit, the less it moves.
+  function give(value, min, max) {
+    const over = value - clamp(value, min, max);
+    return over ? Math.round((Math.sign(over) * 24 * Math.abs(over)) / (Math.abs(over) + 120)) : 0;
   }
 
   function resizePane(pane, w, hgt) {
@@ -1768,6 +1904,7 @@
   // Updates previews in place. Only sizes you add load, and only ones you remove are dropped.
   function layoutStudio(fixedScale) {
     if (!studioOpen || !ui.stage) return;
+    if (!fixedScale) measureBar();
     const specs = currentSpecs();
     panes = panes.filter((pane) => {
       if (specs.some((s) => s.key === pane.key)) return true;
@@ -1848,7 +1985,7 @@
     const win = pane.win;
     const lead = (e) => {
       if (e.isTrusted) leader = pane;
-      if (e.type === 'pointerdown') closeMenu();
+      if (e.type === 'pointerdown') closeMenu(true);
     };
     for (const type of ['pointermove', 'pointerdown', 'wheel', 'touchstart', 'keydown']) {
       win.addEventListener(type, lead, { capture: true, passive: true });
@@ -1982,6 +2119,7 @@
     leader = null;
     paneSizes = {};
     if (ui.studio) ui.studio.remove();
+    root.classList.remove('dragging');
     ui.studio = ui.stage = ui.bar = ui.canvas = ui.fitBtn = null;
     document.body.style.overflow = prevBodyOverflow;
     renderAll();
@@ -2094,15 +2232,19 @@
   function setTheme(next) {
     theme = next;
     GM_setValue(KEYS.theme, theme);
+    // Swap colours in one step instead of letting every control fade at its own pace.
+    root.classList.add('snap');
     root.dataset.theme = theme;
     renderAll();
+    void root.offsetWidth;
+    root.classList.remove('snap');
   }
 
   // ---------------------------------------------------------------------------
   // UI building blocks
   // ---------------------------------------------------------------------------
 
-  // `k` names a control so focus can return to it after a re-render.
+  // `k` names a control so it is updated in place, and keeps focus, across renders.
   function button(label, onclick, opts = {}) {
     return h(
       'button',
@@ -2112,17 +2254,25 @@
         'data-k': opts.k || label,
         'aria-pressed': opts.pressed === undefined ? null : String(opts.pressed),
         'aria-label': opts.aria,
-        title: opts.title,
+        'aria-description': opts.tip && opts.tip !== opts.aria ? opts.tip : null,
+        'aria-keyshortcuts': opts.keys ? opts.keys.replace('Ctrl', 'Control') : null,
+        'data-tip': opts.tip,
+        'data-keys': opts.keys,
         disabled: opts.disabled,
         onclick,
       },
-      opts.icon ? icon(opts.icon, opts.size || 13) : '',
+      opts.copies ? h('span', { class: 'swap' }, icon('copy', 14), icon('check', 14)) : opts.icon ? icon(opts.icon, opts.size || 14) : '',
       label
     );
   }
 
   function iconButton(name, label, onclick, opts = {}) {
-    return button('', onclick, { k: label, aria: label, title: label, icon: name, size: 15, ...opts, cls: `icon ${opts.cls || ''}` });
+    return button('', onclick, { k: label, aria: label, tip: label, icon: name, size: 16, ...opts, cls: `icon ${opts.cls || ''}` });
+  }
+
+  // Confirms on the button itself: the copy icon turns into a check mark.
+  function copyButton(label, getText, message, opts = {}) {
+    return button(label, (e) => copyText(getText(), message, e.currentTarget), { ...opts, copies: true });
   }
 
   function toggleRow(label, on, onchange, hint) {
@@ -2138,16 +2288,18 @@
     return h('section', {}, title ? h('h3', {}, title) : '', ...children);
   }
 
+  // One of a few options. The highlight slides to the picked one.
   function choices(label, options, current, onpick) {
+    const at = options.findIndex(([value]) => value === current);
     return h(
       'div',
-      { class: 'choices', role: 'group', 'aria-label': label },
+      { class: 'choices', role: 'group', 'aria-label': label, style: { '--n': String(options.length), '--at': String(Math.max(0, at)) } },
       options.map(([value, text]) => button(text, () => onpick(value), { pressed: value === current, k: `${label}-${value}` }))
     );
   }
 
   function slider(label, name, min, max, unit) {
-    const out = h('output', { class: 'mono' }, `${prefs[name]}${unit}`);
+    const out = keep(h('output', { class: 'mono' }, `${prefs[name]}${unit}`));
     return h(
       'label',
       { class: 'row slider' },
@@ -2192,6 +2344,7 @@
     e.preventDefault();
     e.stopPropagation();
     closeMenu();
+    root.querySelectorAll('.menu').forEach((old) => old.remove());
     menuReturn = root.getRootNode().activeElement;
     const item = (label, run, checked) =>
       h(
@@ -2202,8 +2355,9 @@
           role: checked === undefined ? 'menuitem' : 'menuitemcheckbox',
           'aria-checked': checked === undefined ? null : String(checked),
           tabindex: -1,
-          onclick: () => {
-            closeMenu();
+          onpointermove: (ev) => ev.currentTarget.focus({ preventScroll: true }), // one highlight for mouse and keys
+          onclick: (ev) => {
+            closeMenu(ev.detail > 0);
             run();
           },
         },
@@ -2226,7 +2380,7 @@
       line(),
       item(studioOpen ? 'Close Viewport Studio' : 'Open Viewport Studio', toggleStudio),
       item('Device frames', () => setFrames(!prefs.frames), prefs.frames),
-      item('Side panel', () => setView(view === 'panel' ? 'pill' : 'panel', true), view === 'panel'),
+      item('Side panel', () => setView(view === 'panel' ? 'pill' : 'panel'), view === 'panel'),
       line(),
       item('Keep on every site', () => setEverywhere(!prefs.everywhere), Boolean(prefs.everywhere)),
       item('Hide on this site', () => setVisible(false))
@@ -2251,10 +2405,16 @@
     }
   }
 
-  function closeMenu() {
+  // Opens at once. Fades out only when the mouse closed it.
+  function closeMenu(fade) {
     if (!ui.menu) return;
-    ui.menu.remove();
+    const { menu } = ui;
     ui.menu = null;
+    if (fade) {
+      menu.inert = true;
+      menu.classList.add('closing');
+      setTimeout(() => menu.remove(), 120);
+    } else menu.remove();
     if (menuReturn && menuReturn.isConnected) menuReturn.focus();
     menuReturn = null;
   }
@@ -2278,20 +2438,34 @@
   // Pill, panel and tabs
   // ---------------------------------------------------------------------------
 
-  function setView(next, animate) {
+  function setView(next) {
+    const held = root.getRootNode().activeElement;
+    const inside = Boolean(held) && root.contains(held);
     view = next;
     setSite('view', next);
     renderAll();
     layoutStudio();
     markDirty();
-    const el = view === 'panel' ? ui.panel : ui.pill;
-    if (animate && !reducedMotion() && typeof el.animate === 'function') {
-      const shift = prefs.side === 'right' ? 12 : -12;
-      el.animate(
-        [{ opacity: 0, transform: `translateX(${shift}px)` }, { opacity: 1, transform: 'none' }],
-        { duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' }
-      );
+    // The button you pressed just went away, so move focus to its counterpart.
+    if (inside && (!held.isConnected || held.closest('[hidden]'))) {
+      const home = view === 'panel' ? ui.head : studioOpen ? ui.bar : ui.pill;
+      const twin = home.querySelector('[data-k="view"]');
+      if (twin) twin.focus({ preventScroll: true });
     }
+  }
+
+  // Panels, tabs and switches only move after a mouse or touch click. Keyboard actions are instant.
+  let motionTimer = 0;
+  function allowMotion(e) {
+    if (!e.detail || !root) return;
+    clearTimeout(motionTimer);
+    root.dataset.animate = '';
+    motionTimer = setTimeout(stopMotion, 320);
+  }
+
+  function stopMotion() {
+    clearTimeout(motionTimer);
+    if (root) delete root.dataset.animate;
   }
 
   function setSide(side) {
@@ -2301,6 +2475,7 @@
   }
 
   function setTab(id) {
+    if (id !== prefs.tab && ui.body) ui.body.replaceChildren();
     setPref('tab', id);
     renderPanel();
     if (ui.body) ui.body.scrollTop = 0;
@@ -2315,28 +2490,91 @@
     updateMetrics();
   }
 
-  // Rebuilds a container while keeping keyboard focus and scroll position.
+  const keyOf = (node) => (node.nodeType === 1 ? node.getAttribute('data-k') : null);
+
+  function canUpdate(old, next) {
+    return old.nodeName === next.nodeName && !live.has(next) && !/^(INPUT|TEXTAREA|SELECT)$/.test(next.nodeName);
+  }
+
+  // Makes an existing element match a freshly built one, so its transitions, hover and focus carry on.
+  function update(old, next) {
+    if (old.nodeType !== 1) {
+      if (old.nodeValue !== next.nodeValue) old.nodeValue = next.nodeValue;
+      return;
+    }
+    const mine = /^(style|open|data-copied)$/; // style is set below; the other two belong to the live element
+    for (const name of old.getAttributeNames()) if (!mine.test(name) && !next.hasAttribute(name)) old.removeAttribute(name);
+    for (const name of next.getAttributeNames()) {
+      if (!mine.test(name) && old.getAttribute(name) !== next.getAttribute(name)) old.setAttribute(name, next.getAttribute(name));
+    }
+    if (old.style.cssText !== next.style.cssText) old.style.cssText = next.style.cssText;
+    setHandlers(old, handlers.get(next) || {});
+    reconcile(old, Array.from(next.childNodes));
+  }
+
+  function reconcile(parent, nodes) {
+    const wanted = new Set(nodes.map(keyOf).filter(Boolean));
+    const known = new Map();
+    for (const child of Array.from(parent.childNodes)) {
+      const key = keyOf(child);
+      if (!key) continue;
+      if (wanted.has(key) && !known.has(key)) known.set(key, child);
+      else child.remove();
+    }
+    let at = parent.firstChild;
+    for (const node of nodes) {
+      const key = keyOf(node);
+      let old = null;
+      if (key) old = known.get(key) || null;
+      else if (at && !keyOf(at) && at.nodeName === node.nodeName) old = at;
+      known.delete(key);
+      if (!old) {
+        parent.insertBefore(node, at);
+        continue;
+      }
+      if (old !== at) parent.insertBefore(old, at);
+      if (canUpdate(old, node)) {
+        update(old, node);
+        at = old.nextSibling;
+      } else {
+        parent.replaceChild(node, old);
+        at = node.nextSibling;
+      }
+    }
+    while (at) {
+      const next = at.nextSibling;
+      at.remove();
+      at = next;
+    }
+  }
+
+  // Updates a container in place while keeping keyboard focus and scroll position.
   function refill(container, ...children) {
     const active = container.getRootNode().activeElement;
-    const key = active && container.contains(active) ? active.getAttribute('data-k') : null;
-    container.replaceChildren(...children.flat(Infinity).filter(Boolean));
-    if (!key) return;
-    const again = Array.from(container.querySelectorAll('[data-k]')).find((el) => el.getAttribute('data-k') === key);
+    const key = active && container.contains(active) ? keyOf(active) : null;
+    const nodes = children.flat(Infinity).filter(Boolean).map((n) => (n.nodeType ? n : document.createTextNode(String(n))));
+    reconcile(container, nodes);
+    if (tipOwner && !tipOwner.isConnected) {
+      hideTip();
+      tipOwner = null;
+    }
+    if (!key || container.getRootNode().activeElement === active) return;
+    const again = Array.from(container.querySelectorAll('[data-k]')).find((el) => keyOf(el) === key);
     if (again) again.focus({ preventScroll: true });
   }
 
   function statusBits() {
     return [
-      h('span', { class: 'env mono' }, getEnv()),
       h('span', { class: 'dot', 'data-m': 'dot' }),
       h('strong', { class: 'mono', 'data-m': 'bp' }),
       h('span', { class: 'mono', 'data-m': 'size' }),
       h('span', { class: 'mono muted', 'data-m': 'dpr' }),
+      h('span', { class: 'env mono' }, getEnv()),
       h('button', {
         type: 'button', class: 'btn overflow mono', 'data-m': 'overflow', 'data-k': 'overflow', hidden: true,
-        title: 'The page scrolls sideways. Click to find what causes it.',
+        'data-tip': 'The page scrolls sideways. Click to find what causes it.',
         onclick: () => {
-          if (view !== 'panel') setView('panel', true);
+          if (view !== 'panel') setView('panel');
           setTab('audit');
           runAudit();
         },
@@ -2352,13 +2590,15 @@
     }
     refill(
       ui.pill,
-      statusBits(),
-      iconButton('panel', 'Open side panel (Alt+Shift+P)', () => setView('panel', true)),
-      iconButton('inspect', 'Inspect elements (Alt+Shift+I)', () => setInspecting(!inspecting), { pressed: inspecting }),
-      iconButton('viewports', 'Viewport Studio (Alt+Shift+V)', toggleStudio),
-      iconButton('outlines', 'Layout outlines (Alt+Shift+O)', () => setOutlines(!outlinesOn), { pressed: outlinesOn }),
-      iconButton('grid', '12-column grid (Alt+Shift+G)', () => setGrid(!gridOn), { pressed: gridOn }),
-      iconButton('close', 'Hide on this site (Alt+Shift+D)', () => setVisible(false))
+      h('div', { class: 'status', 'data-tip': `Frontend Dev HUD ${VERSION}. Right-click for options.` }, statusBits()),
+      h('span', { class: 'sep' }),
+      iconButton('inspect', 'Inspect elements', () => setInspecting(!inspecting), { pressed: inspecting, keys: 'Alt+Shift+I' }),
+      iconButton('viewports', 'Viewport Studio', toggleStudio, { keys: 'Alt+Shift+V' }),
+      iconButton('outlines', 'Layout outlines', () => setOutlines(!outlinesOn), { pressed: outlinesOn, keys: 'Alt+Shift+O' }),
+      iconButton('grid', '12-column grid', () => setGrid(!gridOn), { pressed: gridOn, keys: 'Alt+Shift+G' }),
+      h('span', { class: 'sep' }),
+      iconButton('panel', 'Open side panel', () => setView('panel'), { k: 'view', keys: 'Alt+Shift+P' }),
+      iconButton('close', 'Hide on this site', () => setVisible(false), { keys: 'Alt+Shift+D' })
     );
   }
 
@@ -2372,8 +2612,8 @@
       ui.head,
       h('div', { class: 'status' }, statusBits()),
       iconButton('swap', `Move to the ${prefs.side === 'right' ? 'left' : 'right'}`, () => setSide(prefs.side === 'right' ? 'left' : 'right'), { k: 'side' }),
-      iconButton('collapse', 'Collapse (Alt+Shift+P)', () => setView('pill', true)),
-      iconButton('close', 'Hide on this site (Alt+Shift+D)', () => setVisible(false))
+      iconButton('collapse', 'Collapse', () => setView('pill'), { k: 'view', keys: 'Alt+Shift+P' }),
+      iconButton('close', 'Hide on this site', () => setVisible(false), { keys: 'Alt+Shift+D' })
     );
     ui.tabs.style.setProperty('--at', String(tabIndex));
     refill(
@@ -2427,7 +2667,7 @@
         h(
           'div',
           { class: 'line' },
-          button(inspecting ? 'Stop inspecting' : 'Inspect elements', () => setInspecting(!inspecting), { k: 'inspect', cls: 'primary grow', icon: 'inspect' }),
+          button(inspecting ? 'Stop inspecting' : 'Inspect elements', () => setInspecting(!inspecting), { k: 'inspect', cls: `grow tall ${inspecting ? 'on' : el ? '' : 'primary'}`, icon: 'inspect', tip: inspecting ? 'Stop inspecting' : 'Inspect elements', keys: 'Alt+Shift+I' }),
           typeof window.EyeDropper === 'function' ? iconButton('dropper', 'Pick a colour from the screen', pickColor) : ''
         ),
         prefs.colors.length
@@ -2448,7 +2688,7 @@
   function colorChip(hex, onclick, label, extra) {
     return h(
       'button',
-      { type: 'button', class: 'chip mono', title: label, 'aria-label': label, onclick },
+      { type: 'button', class: 'chip mono', 'data-k': `chip-${hex}`, 'data-tip': label, 'aria-label': label, onclick },
       h('i', { style: { background: hex } }),
       hex,
       extra ? h('span', { class: 'muted' }, extra) : ''
@@ -2460,22 +2700,22 @@
   function selectedSections(el) {
     const component = componentOf(el);
     const rect = el.getBoundingClientRect();
-    const readouts = h('div', { class: 'readouts' });
-    const undo = button('Undo changes to this element', () => {
+    const readouts = keep(h('div', { class: 'readouts' }));
+    const undo = keep(button('Undo changes to this element', () => {
       revertChange(changeFor(el, false));
       renderAll();
-    }, { cls: 'wide' });
-    const update = () => {
+    }, { cls: 'wide' }));
+    const refresh = () => {
       refill(readouts, readoutLines(el));
       undo.hidden = !changeFor(el, false);
     };
     const change = (prop) => (value) => {
       tweak(el, prop, value);
-      update();
+      refresh();
     };
     const cs = styleOf(el);
     const hasGap = /flex|grid/.test(cs.display);
-    update();
+    refresh();
     const note = h('textarea', {
       rows: 2, 'data-k': 'note', value: noteDraft, oninput: (e) => { noteDraft = e.target.value; }, placeholder: 'What should change here?', 'aria-label': 'Review note',
       onkeydown: (e) => {
@@ -2514,7 +2754,7 @@
         ),
         boxEditor(el, change),
         readouts,
-        button('Copy for AI', () => copyText(pins.map(describeForAi).join('\n\n'), pins.length > 1 ? `Copied ${pins.length} elements` : 'Copied for AI'), { cls: 'primary wide', icon: 'copy' })
+        copyButton('Copy for AI', () => pins.map(describeForAi).join('\n\n'), pins.length > 1 ? `Copied ${pins.length} elements` : 'Copied for AI', { cls: 'primary wide' })
       ),
       section(
         'Tweak',
@@ -2531,7 +2771,7 @@
         ),
         undo
       ),
-      section('Review note', note, button('Save note', save, { cls: 'wide', title: 'Ctrl+Enter' })),
+      section('Review note', note, button('Save note', save, { cls: 'wide', tip: 'Save note', keys: 'Ctrl+Enter' })),
       pair.length === 2 ? compareSection(pair[0], pair[1]) : '',
     ];
   }
@@ -2565,7 +2805,7 @@
 
   function stepInput(value, label, min, onvalue, cls) {
     const input = h('input', {
-      type: 'text', inputmode: 'decimal', class: `num-in mono ${cls || ''}`, value, 'aria-label': label, title: label, 'data-k': label, spellcheck: 'false',
+      type: 'text', inputmode: 'decimal', class: `num-in mono ${cls || ''}`, value, 'aria-label': label, 'data-tip': cls ? label : null, 'data-k': label, spellcheck: 'false',
     });
     let last = value;
     const commit = (n) => {
@@ -2613,10 +2853,10 @@
 
   function colorField(label, el, prop, change) {
     const value = readTweakable(el, prop);
-    const text = h('span', { class: 'mono' }, value === 'transparent' ? 'none' : value);
+    const text = keep(h('span', { class: 'mono' }, value === 'transparent' ? 'none' : value));
     return h(
       'label',
-      { class: 'field' },
+      { class: 'field full' },
       h('span', {}, label),
       h('span', { class: 'color' }, text,
         h('input', {
@@ -2642,11 +2882,9 @@
         h('thead', {}, h('tr', {}, h('th', {}, 'Style'), h('th', {}, nameOf(a)), h('th', {}, nameOf(b)))),
         h('tbody', {}, rows.map((r) => h('tr', {}, h('th', { scope: 'row' }, r[0]), h('td', {}, r[1]), h('td', {}, r[2]))))
       ),
-      button('Copy differences', () =>
-        copyText(
+      copyButton('Copy differences', () =>
           [`Style differences between \`${cssPath(a)}\` (A) and \`${cssPath(b)}\` (B):`, '', ...rows.map((r) => `- ${r[0]}: A ${r[1]}, B ${r[2]}`)].join('\n'),
-          'Copied differences'
-        ), { cls: 'wide', icon: 'copy' })
+        'Copied differences', { cls: 'wide' })
     );
   }
 
@@ -2657,10 +2895,10 @@
     return [
       section(
         '',
-        button(studioOpen ? 'Close Viewport Studio' : 'Open Viewport Studio', toggleStudio, { k: 'studio', cls: 'primary wide', icon: 'viewports' }),
+        button(studioOpen ? 'Close Viewport Studio' : 'Open Viewport Studio', toggleStudio, { k: 'studio', cls: `wide ${studioOpen ? '' : 'primary'}`, icon: 'viewports', tip: studioOpen ? 'Close Viewport Studio' : 'Open Viewport Studio', keys: 'Alt+Shift+V' }),
         choices('Layout', [['single', 'One size'], ['multi', 'Side by side']], prefs.mode, setMode),
-        h('div', { class: 'choices wrap', role: 'group', 'aria-label': 'Sizes' },
-          PRESETS.map((p) => button(p.label, () => pickPreset(p.id), { pressed: picked(p.id), title: `${p.w}×${p.h}`, k: `size-${p.id}` })))
+        h('div', { class: 'sizes', role: 'group', 'aria-label': 'Sizes' },
+          PRESETS.map((p) => button(p.label, () => pickPreset(p.id), { pressed: picked(p.id), tip: `${p.w}×${p.h}`, k: `size-${p.id}` })))
       ),
       section(
         'Sync previews',
@@ -2701,12 +2939,16 @@
 
   function auditTab() {
     const running = audit.status === 'running';
-    if (running) ui.progress = h('p', { class: 'hint', role: 'status' }, `Checking… ${audit.progress}%`);
+    if (running) ui.progress = keep(h('p', { class: 'hint progress', style: { '--p': String(audit.progress / 100) } }, `Checking… ${audit.progress}%`));
     const found = audit.status === 'done' ? audit.issues.filter((g) => g.items.length) : [];
+    const total = found.reduce((sum, g) => sum + g.items.length, 0);
     return [
       section(
         '',
-        button(audit.status === 'done' ? 'Run again' : 'Run audit', runAudit, { k: 'audit', cls: 'primary wide', icon: 'audit', disabled: running }),
+        total ? h('strong', { class: 'total' }, `${plural(total, 'issue')} in ${plural(found.length, 'area')}`) : '',
+        h('div', { class: 'line' },
+          total ? copyButton('Copy issues for AI', auditAsPrompt, 'Copied issues', { cls: 'primary grow' }) : '',
+          button(audit.status === 'done' ? 'Run again' : 'Run audit', runAudit, { k: 'audit', cls: total ? 'tall' : 'primary grow', icon: 'audit', disabled: running })),
         running ? ui.progress : '',
         audit.status === 'idle' ? h('p', { class: 'hint' }, 'Finds sideways scroll, low contrast, missing alt text, small tap targets, oversized images and off-scale spacing.') : '',
         audit.status === 'done'
@@ -2716,9 +2958,8 @@
           choices('Scale', [[4, '4px'], [8, '8px']], prefs.spacingBase, (n) => { setPref('spacingBase', n); if (audit.status === 'done') runAudit(); else renderPanel(); })),
         toggleRow('Show keyboard tab order', tabOrderOn, setTabOrder, tabOrderOn ? plural(tabEls.length, 'stop') : '')
       ),
-      audit.status === 'done' && !found.length ? section('', h('p', { class: 'ok' }, 'No issues found.')) : '',
+      audit.status === 'done' && !found.length ? section('', h('p', { class: 'line ok' }, icon('check', 16), 'No issues found.')) : '',
       found.map(issueGroup),
-      found.length ? h('section', {}, button('Copy issues for AI', () => copyText(auditAsPrompt(), 'Copied issues'), { cls: 'wide', icon: 'copy' })) : '',
       audit.status === 'done' ? styleSections() : '',
     ];
   }
@@ -2734,8 +2975,8 @@
     };
     return h(
       'details',
-      { open: group.items.length <= 6 },
-      h('summary', {}, h('span', { class: 'grow' }, group.title, h('small', {}, group.hint)), h('span', { class: 'count' }, group.items.length)),
+      { open: group.items.length <= 6, 'data-k': `group-${group.title}` },
+      h('summary', {}, icon('chevron', 14), h('span', { class: 'grow' }, group.title, h('small', {}, group.hint)), h('span', { class: 'count' }, group.items.length)),
       group.items.slice(0, MAX_LISTED).map(({ el, detail }) =>
         h('button', { type: 'button', class: 'item', onclick: () => goTo(el) }, h('span', { class: 'mono' }, nameOf(el)), h('small', {}, detail))
       ),
@@ -2754,7 +2995,7 @@
     const chips = (title, map) =>
       map.size
         ? section(`${title} (${map.size})`, h('div', { class: 'chips' }, byUse(map).slice(0, 30).map(([value, els]) =>
-            h('button', { type: 'button', class: 'chip mono', title: `Show ${plural(els.length, 'use')} of ${value}`, onclick: () => show(els) },
+            h('button', { type: 'button', class: 'chip mono', 'data-k': `${title}-${value}`, 'data-tip': `Show ${plural(els.length, 'use')} of ${value}`, onclick: () => show(els) },
               h('span', { class: 'clip' }, value), h('span', { class: 'muted' }, `×${els.length}`)))))
         : '';
     return [
@@ -2793,14 +3034,14 @@
       reveal(el);
     };
     return [
-      section('', button('Copy review for Claude', () => copyText(reviewAsPrompt(), 'Copied review'), { cls: 'primary wide', icon: 'copy' })),
+      section('', copyButton('Copy review for Claude', reviewAsPrompt, 'Copied review', { cls: 'primary wide' })),
       notes.length
         ? section(
             `Notes (${notes.length})`,
             notes.map((note, i) =>
               h(
                 'div',
-                { class: 'card' },
+                { class: 'card', 'data-k': `card-${note.id}` },
                 h('div', { class: 'line' },
                   h('span', { class: 'badge note still' }, i + 1),
                   h('button', { type: 'button', class: 'link grow clip mono', onclick: () => goTo(note) }, note.name),
@@ -2824,7 +3065,7 @@
             changes.map((c) =>
               h(
                 'div',
-                { class: 'card' },
+                { class: 'card', 'data-k': `card-${c.id}` },
                 h('div', { class: 'line' },
                   h('button', { type: 'button', class: 'link grow clip mono', onclick: () => goTo(c) }, c.name),
                   button('Undo', () => { revertChange(c); renderPanel(); }, { k: `undo-${c.id}`, aria: `Undo changes to ${c.name}` })),
@@ -2832,13 +3073,13 @@
               )
             ),
             h('div', { class: 'line' },
-              button('Copy CSS', () => copyText(changesAsCss(), 'Copied CSS'), { cls: 'grow' }),
-              button('Copy Tailwind', () => copyText(changesAsTailwind(), 'Copied Tailwind classes'), { cls: 'grow' })),
+              copyButton('Copy CSS', changesAsCss, 'Copied CSS', { cls: 'grow' }),
+              copyButton('Copy Tailwind', changesAsTailwind, 'Copied Tailwind classes', { cls: 'grow' })),
             h('p', { class: 'hint' }, 'A reload or re-render can clear these from the page. The list stays.'),
             button('Reapply to page', reapplyChanges, { cls: 'wide' })
           )
         : '',
-      section('', button('Clear review', clearReview, { cls: 'wide' })),
+      section('', button('Clear review', clearReview, { cls: 'wide quiet', icon: 'trash' })),
     ];
   }
 
@@ -2876,26 +3117,32 @@
       if (w > 0 && hgt > 0) setCustomSize(w, hgt);
     };
     [wIn, hIn].forEach((input) => input.addEventListener('change', apply));
-    ui.fitBtn = button(ui.fitBtn ? ui.fitBtn.textContent : 'Fit', () => { setPref('fit', !prefs.fit); layoutStudio(); renderStudioBar(); },
-      { k: 'fit', pressed: prefs.fit, title: 'Switch between fitting the screen and actual size' });
     refill(
       ui.bar,
       choices('Preview layout', [['single', 'One'], ['multi', 'Side by side']], prefs.mode, setMode),
       h('span', { class: 'sep' }),
       PRESETS.map((p) =>
-        button(h('span', {}, p.label, h('span', { class: 'muted mono' }, ` ${p.w}`)), () => pickPreset(p.id), {
-          k: `bar-${p.id}`, pressed: multi ? prefs.multi.includes(p.id) : prefs.single.id === p.id, title: `${p.w}×${p.h}`,
+        button(h('span', {}, p.label, h('span', { class: 'muted mono wide-only' }, ` ${p.w}`)), () => pickPreset(p.id), {
+          k: `bar-${p.id}`, pressed: multi ? prefs.multi.includes(p.id) : prefs.single.id === p.id, tip: `${p.w}×${p.h}`,
         })
       ),
       h('span', { class: 'sep' }),
       multi ? '' : [wIn, h('span', { class: 'muted' }, '×'), hIn],
       iconButton('rotate', 'Rotate', () => { setPref('rotated', !prefs.rotated); layoutStudio(); renderAll(); }, { pressed: prefs.rotated }),
-      ui.fitBtn,
-      button('Reload', reloadPanes, { title: 'Reload every preview' }),
+      button(ui.fitBtn ? ui.fitBtn.textContent : 'Fit', () => { setPref('fit', !prefs.fit); layoutStudio(); renderStudioBar(); },
+        { k: 'fit', cls: 'fit', pressed: prefs.fit, tip: 'Switch between fitting the screen and actual size' }),
+      iconButton('reload', 'Reload every preview', reloadPanes),
       h('span', { class: 'grow' }),
-      iconButton('panel', 'Side panel (Alt+Shift+P)', () => setView(view === 'panel' ? 'pill' : 'panel', true), { pressed: view === 'panel' }),
-      button('Close', closeStudio, { title: 'Esc', aria: 'Close Viewport Studio', icon: 'close' })
+      iconButton('panel', 'Side panel', () => setView(view === 'panel' ? 'pill' : 'panel'), { k: 'view', pressed: view === 'panel', keys: 'Alt+Shift+P' }),
+      button('Close', closeStudio, { tip: 'Close Viewport Studio', keys: 'Esc', aria: 'Close Viewport Studio', icon: 'close' })
     );
+    ui.fitBtn = ui.bar.querySelector('[data-k="fit"]');
+    measureBar();
+  }
+
+  // The bar wraps on narrow screens, and the panel sits right below it.
+  function measureBar() {
+    root.style.setProperty('--bar-h', `${ui.bar.offsetHeight || 44}px`);
   }
 
   function reloadPanes() {
@@ -3004,15 +3251,23 @@
     root = h('div', { class: 'root', 'data-theme': theme });
     ui = {};
     ui.layer = h('div', { class: 'layer', 'aria-hidden': 'true' });
-    ui.pill = h('div', { class: 'pill', role: 'region', 'aria-label': 'Dev HUD', title: `Frontend Dev HUD ${VERSION}. Right-click for options.`, oncontextmenu: openMenu });
+    ui.pill = h('div', { class: 'pill', role: 'region', 'aria-label': 'Dev HUD', oncontextmenu: openMenu });
     ui.head = h('header', { oncontextmenu: openMenu });
     ui.tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Dev HUD tools', onkeydown: onTabKey });
-    ui.body = h('div', { class: 'body', id: 'panel-body', role: 'tabpanel' });
+    ui.body = h('div', { class: 'body', id: 'panel-body', role: 'tabpanel', onscroll: hideTip });
     ui.panel = h('aside', { class: 'panel', 'aria-label': 'Dev HUD panel' }, ui.head, ui.tabs, ui.body);
-    ui.toast = h('div', { class: 'toast', role: 'status' });
-    root.append(ui.layer, ui.pill, ui.panel, ui.toast);
+    ui.toast = h('div', { class: 'toast', role: 'status', onpointerenter: holdToast, onpointerleave: runToast, onfocusin: holdToast, onfocusout: runToast });
+    ui.say = h('div', { class: 'sr', role: 'status' });
+    ui.hint = h('div', { class: 'hint-tip', 'aria-hidden': 'true' });
+    root.append(ui.layer, ui.pill, ui.panel, ui.toast, ui.say, ui.hint);
+    root.addEventListener('click', allowMotion, true);
+    root.addEventListener('pointerover', wantTip);
+    root.addEventListener('pointerout', leaveTip);
+    root.addEventListener('focusin', wantTip);
+    root.addEventListener('focusout', leaveTip);
     root.addEventListener('pointerdown', (e) => {
-      if (ui.menu && !e.composedPath().includes(ui.menu)) closeMenu();
+      hideTip();
+      if (ui.menu && !e.composedPath().includes(ui.menu)) closeMenu(true);
     });
     shadow.appendChild(root);
     document.documentElement.appendChild(hostEl);
@@ -3023,13 +3278,14 @@
     bindInspect(window);
     window.addEventListener('resize', onResize, { passive: true });
     window.addEventListener('pointerdown', onOutsidePress, true);
+    document.addEventListener('visibilitychange', onPageShown);
     syncDocEffects();
     renderAll();
     kick();
   }
 
   function onOutsidePress(e) {
-    if (ui.menu && !isOwnUi(e)) closeMenu();
+    if (ui.menu && !isOwnUi(e)) closeMenu(true);
   }
 
   function unmount() {
@@ -3041,12 +3297,16 @@
     pageWatcher.disconnect();
     clearTimeout(watchTimer);
     watchTimer = 0;
-    clearTimeout(toastTimer);
+    hideToast();
+    hideTip();
+    tipOwner = null;
+    stopMotion();
     cancelAnimationFrame(raf);
     raf = 0;
     unbindInspect(window);
     window.removeEventListener('resize', onResize);
     window.removeEventListener('pointerdown', onOutsidePress, true);
+    document.removeEventListener('visibilitychange', onPageShown);
     syncDocEffects();
     if (removeSheet) removeSheet();
     hostEl.remove();
@@ -3070,7 +3330,7 @@
 
   const SHORTCUTS = {
     KeyD: () => setVisible(!visible),
-    KeyP: () => (visible ? setView(view === 'panel' ? 'pill' : 'panel', true) : showPanel()),
+    KeyP: () => (visible ? setView(view === 'panel' ? 'pill' : 'panel') : showPanel()),
     KeyI: () => needHud(() => setInspecting(!inspecting)),
     KeyV: () => toggleStudio(),
     KeyO: () => needHud(() => setOutlines(!outlinesOn)),
@@ -3084,10 +3344,12 @@
 
   function showPanel() {
     setVisible(true);
-    setView('panel', true);
+    setView('panel');
   }
 
   function onKey(e) {
+    hideTip();
+    stopMotion();
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && SHORTCUTS[e.code]) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3122,7 +3384,7 @@
         if (!visible) setVisible(true);
         setEverywhere(!prefs.everywhere);
       }],
-      panel: ['Open side panel (Alt+Shift+P)', () => (visible ? setView('panel', true) : showPanel())],
+      panel: ['Open side panel (Alt+Shift+P)', () => (visible ? setView('panel') : showPanel())],
       inspect: ['Inspect elements (Alt+Shift+I)', () => needHud(() => setInspecting(true))],
       studio: ['Viewport Studio (Alt+Shift+V)', toggleStudio],
     };
@@ -3142,62 +3404,69 @@
 
   const CSS_TEXT = `
     .root {
-      --bg: #171717; --raise: #232323; --inset: #101010; --line: rgba(255, 255, 255, 0.1); --line-strong: rgba(255, 255, 255, 0.2);
-      --text: #f2f2f2; --text-2: #bdbdbd; --muted: #949494;
-      --accent: #58c4ff; --on-accent: #06202e; --accent-soft: rgba(88, 196, 255, 0.16);
-      --bad: #ff9b92; --warn: #f3c36f; --ok: #7dd8a0;
+      --bg: #171717; --raise: #242424; --inset: #101010; --line: rgba(255, 255, 255, 0.09); --line-strong: rgba(255, 255, 255, 0.18);
+      --hover: #303030; --track: #0f0f0f; --thumb: #2f2f2f;
+      --text: #f2f2f2; --text-2: #bdbdbd; --muted: #969696;
+      --accent: #58c4ff; --accent-hover: #7dd2ff; --on-accent: #06202e; --accent-soft: rgba(88, 196, 255, 0.16);
+      --bad: #ff9b92; --bad-soft: rgba(230, 60, 50, 0.18); --warn: #f3c36f; --ok: #7dd8a0;
       --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.35);
-      --ease: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --press: 120ms; --enter: 200ms; --exit: 120ms;
       --sans: "Geist", "Inter", "Segoe UI", system-ui, sans-serif;
       --code: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
-      font: 400 12px/1.45 var(--sans); color: var(--text); color-scheme: dark;
+      font: 400 13px/1.45 var(--sans); color: var(--text); color-scheme: dark;
       -webkit-font-smoothing: antialiased; text-align: left;
     }
     .root[data-theme="light"] {
-      --bg: #fcfcfc; --raise: #f0f0f0; --inset: #ffffff; --line: rgba(0, 0, 0, 0.1); --line-strong: rgba(0, 0, 0, 0.22);
+      --bg: #fcfcfc; --raise: #f0f0f0; --inset: #ffffff; --line: rgba(0, 0, 0, 0.09); --line-strong: rgba(0, 0, 0, 0.2);
+      --hover: #e4e4e4; --track: #ebebeb; --thumb: #ffffff;
       --text: #1a1a1a; --text-2: #4a4a4a; --muted: #6b6b6b;
-      --accent: #0068b3; --on-accent: #ffffff; --accent-soft: rgba(0, 104, 179, 0.1);
-      --bad: #b3261e; --warn: #7d5200; --ok: #1b6e3c;
+      --accent: #0068b3; --accent-hover: #005a9c; --on-accent: #ffffff; --accent-soft: rgba(0, 104, 179, 0.1);
+      --bad: #b3261e; --bad-soft: rgba(179, 38, 30, 0.1); --warn: #7d5200; --ok: #1b6e3c;
       --shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 12px 32px rgba(0, 0, 0, 0.14);
       color-scheme: light;
     }
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    .mono, code, output { font-family: var(--code); font-variant-numeric: tabular-nums; font-size: 11px; }
+    .snap *, .snap *::before, .snap *::after { transition: none !important; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .mono, code, output { font-family: var(--code); font-variant-numeric: tabular-nums; font-size: 12px; }
     .muted { color: var(--muted); }
     .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
     .grow { flex: 1; min-width: 0; }
     .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     p { margin: 0; text-wrap: pretty; }
-    small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+    small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
     .hint { color: var(--text-2); }
 
     /* Controls */
     button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
-    button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+    button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; -webkit-tap-highlight-color: transparent; }
+    svg { flex: none; }
     :focus { outline: none; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 0 9px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 10px;
       border-radius: 6px; background: var(--raise); color: var(--text); font-weight: 500; white-space: nowrap;
-      transition: background-color 120ms var(--ease), color 120ms var(--ease), transform 120ms var(--ease);
+      transition: background-color var(--press) ease, color var(--press) ease, transform var(--press) var(--ease-out);
     }
-    .btn:active { transform: scale(0.96); }
+    .btn:active, .chip:active, .swatch:active { transform: scale(0.96); }
     .btn[disabled] { opacity: 0.5; pointer-events: none; }
-    .btn.icon { width: 26px; padding: 0; flex: none; background: transparent; color: var(--text-2); }
-    .btn.wide { width: 100%; min-height: 30px; }
-    .btn.primary { background: var(--accent); color: var(--on-accent); min-height: 30px; font-weight: 600; }
-    .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
-    @media (hover: hover) {
-      .btn:hover { background: var(--line-strong); color: var(--text); }
-      .btn.primary:hover { background: var(--accent); color: var(--on-accent); opacity: 0.9; }
-      .btn[aria-pressed="true"]:hover { background: var(--accent-soft); color: var(--accent); }
-    }
-    input, select, textarea { background: var(--inset); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; }
-    textarea { display: block; width: 100%; resize: vertical; min-height: 44px; }
+    .btn.icon { width: 28px; padding: 0; flex: none; background: transparent; color: var(--text-2); }
+    .btn.wide { width: 100%; }
+    .btn.wide, .btn.tall, .btn.primary { min-height: 32px; }
+    .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+    .btn.quiet { background: transparent; color: var(--text-2); }
+    .btn[aria-pressed="true"], .btn.on { background: var(--accent-soft); color: var(--accent); }
+    .swap { display: grid; }
+    .swap svg { grid-area: 1 / 1; transition: opacity 300ms cubic-bezier(0.2, 0, 0, 1), transform 300ms cubic-bezier(0.2, 0, 0, 1), filter 300ms cubic-bezier(0.2, 0, 0, 1); }
+    .swap svg:last-child, [data-copied] .swap svg:first-child { opacity: 0; transform: scale(0.25); filter: blur(4px); }
+    [data-copied] .swap svg:last-child { opacity: 1; transform: none; filter: none; }
+    input, select, textarea { background: var(--inset); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; transition: border-color var(--press) ease; }
+    textarea { display: block; width: 100%; resize: vertical; min-height: 48px; }
     ::placeholder { color: var(--muted); opacity: 1; }
     input[type="range"] { padding: 0; border: 0; background: none; accent-color: var(--accent); min-width: 0; flex: 1; }
-    input[type="color"] { width: 26px; height: 22px; padding: 1px; cursor: pointer; }
+    input[type="color"] { width: 28px; height: 24px; padding: 1px; cursor: pointer; }
 
     /* Overlay marks */
     .layer, .group { position: fixed; inset: 0; pointer-events: none; }
@@ -3222,7 +3491,7 @@
     .badge.still { position: static; transform: none; box-shadow: none; flex: none; }
     .tip {
       position: absolute; max-width: 340px; padding: 6px 9px; border-radius: 7px; background: #1b1b1b; color: #d6d6d6;
-      font: 400 11px/1.45 var(--code); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3); white-space: nowrap; overflow: hidden;
+      font: 400 12px/1.45 var(--code); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3); white-space: nowrap; overflow: hidden;
     }
     .tip div { overflow: hidden; text-overflow: ellipsis; }
     .tip-name { color: #8fd6ff; font-weight: 600; }
@@ -3230,121 +3499,169 @@
 
     /* Pill */
     .pill {
-      position: fixed; bottom: 14px; right: 14px; display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 28px);
-      padding: 4px 5px 4px 12px; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 1px var(--line), var(--shadow);
-      pointer-events: auto; user-select: none; overflow-x: auto; scrollbar-width: none;
+      position: fixed; bottom: 14px; right: 14px; display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 28px);
+      padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 1px var(--line), var(--shadow);
+      pointer-events: auto; user-select: none; overflow-x: auto; scrollbar-width: none; transform-origin: 100% 100%;
     }
-    .root[data-side="left"] .pill { right: auto; left: 14px; }
-    .env { color: var(--muted); font-weight: 600; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-    .btn.overflow { min-height: 20px; padding: 0 6px; background: rgba(230, 60, 50, 0.18); color: var(--bad); font-weight: 600; }
+    .root[data-side="left"] .pill { right: auto; left: 14px; transform-origin: 0 100%; }
+    .pill > * { flex: none; }
+    .pill .status { flex-wrap: nowrap; }
+    .status { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; }
+    .env { padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text-2); font-size: 12px; font-weight: 600; line-height: 18px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+    .btn.overflow { min-height: 24px; padding: 0 7px; background: var(--bad-soft); color: var(--bad); font-weight: 600; }
+    .sep { width: 1px; height: 16px; margin: 0 4px; background: var(--line-strong); flex: none; }
 
     /* Panel */
     .panel {
-      position: fixed; top: 12px; bottom: 12px; right: 12px; width: min(328px, calc(100vw - 24px)); display: flex; flex-direction: column;
+      position: fixed; top: 12px; bottom: 12px; right: 12px; width: min(340px, calc(100vw - 24px)); display: flex; flex-direction: column;
       border-radius: 12px; background: var(--bg); box-shadow: 0 0 0 1px var(--line), var(--shadow); pointer-events: auto; overflow: hidden;
+      transform-origin: 100% 100%;
     }
-    .root[data-side="left"] .panel { right: auto; left: 12px; }
+    .root[data-side="left"] .panel { right: auto; left: 12px; transform-origin: 0 100%; }
+    .panel[hidden] { opacity: 0; transform: scale(0.97); pointer-events: none; }
+    /* Grows from the corner the pill sits in, and leaves faster than it arrives. */
+    .root[data-animate] .pill:not([hidden]), .root[data-animate] .panel:not([hidden]) {
+      transition: opacity var(--enter) var(--ease-out), transform var(--enter) var(--ease-out);
+    }
+    .root[data-animate] .panel[hidden] {
+      transition: opacity var(--exit) var(--ease-out), transform var(--exit) var(--ease-out), display var(--exit) allow-discrete;
+    }
+    @starting-style {
+      .root[data-animate] .pill:not([hidden]) { opacity: 0; transform: scale(0.95); }
+      .root[data-animate] .panel:not([hidden]) { opacity: 0; transform: scale(0.97); }
+      .root[data-animate] .studio { opacity: 0; }
+    }
     header { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 14px; }
-    .status { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
     .tabs { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
     .tabs::after {
       content: ""; position: absolute; left: 0; bottom: -1px; width: 25%; height: 2px; background: var(--accent);
-      transform: translateX(calc(var(--at, 0) * 100%)); transition: transform 220ms var(--ease);
+      transform: translateX(calc(var(--at, 0) * 100%));
     }
-    .tab { display: flex; align-items: center; justify-content: center; gap: 5px; height: 32px; color: var(--text-2); font-weight: 500; }
-    .tab[aria-selected="true"] { color: var(--text); font-weight: 600; }
-    .tab:hover { color: var(--text); }
+    .root[data-animate] .tabs::after { transition: transform 220ms var(--ease-out); }
+    .tab { display: flex; align-items: center; justify-content: center; gap: 5px; height: 34px; color: var(--text-2); font-weight: 500; transition: color var(--press) ease; }
+    .tab[aria-selected="true"] { color: var(--text); }
     .tab:focus-visible { outline-offset: -2px; }
-    .count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--raise); color: var(--text-2); font: 600 11px/18px var(--code); text-align: center; }
+    .count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--raise); color: var(--text-2); font: 600 12px/18px var(--code); text-align: center; }
     .body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; scrollbar-width: thin; }
-    section, details { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    section, details { padding: 14px; border-bottom: 1px solid var(--line); }
     section { display: grid; gap: 8px; }
     section > * { min-width: 0; }
     section:last-child, details:last-child { border-bottom: 0; }
-    h3 { margin: 0; font-size: 12px; font-weight: 600; }
+    h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+    .total { font-size: 15px; font-weight: 600; }
     .line { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; color: var(--text-2); width: 100%; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; color: var(--text-2); width: 100%; }
     .row > :last-child { text-align: right; overflow-wrap: anywhere; }
-    .toggle { color: var(--text); }
-    .knob { flex: none; width: 30px; height: 18px; border-radius: 9px; background: var(--line-strong); position: relative; transition: background-color 120ms var(--ease); }
+    .toggle { color: var(--text); border-radius: 6px; }
+    .knob { flex: none; width: 32px; height: 20px; border-radius: 10px; background: var(--line-strong); position: relative; }
     .knob::after {
-      content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #ffffff;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 150ms var(--ease);
+      content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
     }
+    .root[data-animate] .knob { transition: background-color 150ms ease; }
+    .root[data-animate] .knob::after { transition: transform 150ms var(--ease-out); }
     [aria-checked="true"] > .knob { background: var(--accent); }
     [aria-checked="true"] > .knob::after { transform: translateX(12px); }
-    .choices { display: flex; gap: 4px; }
-    .choices .btn { flex: 1; }
-    .choices.wrap { display: grid; grid-template-columns: repeat(4, 1fr); }
-    .choices.wrap .btn { padding: 0 4px; }
+    .choices { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); padding: 2px; border-radius: 7px; background: var(--track); }
+    .choices::before {
+      content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--n)); border-radius: 5px; background: var(--thumb);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); transform: translateX(calc(var(--at) * 100%));
+    }
+    .root[data-animate] .choices::before { transition: transform 200ms var(--ease-out); }
+    .choices .btn { position: relative; min-height: 26px; border-radius: 5px; background: transparent; color: var(--text-2); }
+    .choices .btn[aria-pressed="true"] { background: transparent; color: var(--text); }
+    .sizes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+    .sizes .btn { padding: 0 4px; }
     .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-    .chip { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; max-width: 100%; padding: 0 7px; border-radius: 6px; background: var(--raise); }
-    .chip:hover { background: var(--line-strong); }
+    .chip {
+      display: inline-flex; align-items: center; gap: 5px; min-height: 26px; max-width: 100%; padding: 0 8px; border-radius: 6px; background: var(--raise);
+      transition: background-color var(--press) ease, transform var(--press) var(--ease-out);
+    }
     .chip i { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-strong); }
+    .progress { position: relative; padding-bottom: 8px; font-variant-numeric: tabular-nums; }
+    .progress::before, .progress::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; background: var(--track); }
+    .progress::after { background: var(--accent); transform: scaleX(var(--p)); transform-origin: 0 50%; transition: transform 120ms linear; }
     .readouts { display: grid; gap: 2px; }
     .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
     .field { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); min-width: 0; }
-    .field .num-in, .field select { width: 58px; text-align: right; color: var(--text); }
-    .color { display: flex; align-items: center; gap: 5px; min-width: 0; }
-    .ring { position: relative; display: grid; grid-template: 24px auto 24px / 44px 1fr 44px; place-items: center; border-radius: 6px; }
+    .field.full { grid-column: 1 / -1; }
+    .field .num-in, .field select { width: 60px; text-align: right; color: var(--text); }
+    .color { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .ring { position: relative; display: grid; grid-template: 26px auto 26px / 46px 1fr 46px; place-items: center; border-radius: 8px; }
     .ring.margin { background: rgba(246, 162, 84, 0.2); outline: 1px dashed rgba(246, 162, 84, 0.6); outline-offset: -1px; }
-    .ring.padding { background: rgba(120, 190, 110, 0.24); width: 100%; grid-area: 2 / 2; outline: 1px solid rgba(120, 190, 110, 0.6); outline-offset: -1px; }
-    .ring-name { position: absolute; top: 4px; left: 7px; font-size: 11px; color: var(--text-2); pointer-events: none; }
-    .ring .num-in { width: 38px; padding: 1px 2px; text-align: center; background: transparent; border-color: transparent; }
-    .ring .num-in:hover, .ring .num-in:focus { background: var(--inset); border-color: var(--line-strong); }
+    .ring.padding { background: rgba(120, 190, 110, 0.24); width: 100%; grid-area: 2 / 2; border-radius: 5px; outline: 1px solid rgba(120, 190, 110, 0.6); outline-offset: -1px; }
+    .ring-name { position: absolute; top: 4px; left: 7px; font-size: 12px; color: var(--text-2); pointer-events: none; }
+    .ring .num-in { width: 40px; padding: 1px 2px; text-align: center; background: transparent; border-color: transparent; }
+    .ring .num-in:focus { background: var(--inset); border-color: var(--line-strong); }
     .box-top { grid-area: 1 / 2; } .box-right { grid-area: 2 / 3; } .box-bottom { grid-area: 3 / 2; } .box-left { grid-area: 2 / 1; }
-    .core { grid-area: 2 / 2; width: 100%; padding: 5px 2px; text-align: center; background: var(--bg); border-radius: 3px; overflow: hidden; }
-    table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 400 11px/1.4 var(--code); }
-    th, td { padding: 4px 6px 4px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-top: 1px solid var(--line); font-weight: 400; }
+    .core { grid-area: 2 / 2; width: 100%; padding: 6px 2px; text-align: center; background: var(--bg); border-radius: 3px; overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 400 12px/1.4 var(--code); }
+    th, td { padding: 5px 6px 5px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-top: 1px solid var(--line); font-weight: 400; }
     thead th { border-top: 0; font-weight: 600; }
     tbody th { color: var(--text-2); }
-    summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; list-style: none; }
+    summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; list-style: none; border-radius: 6px; }
     summary::-webkit-details-marker { display: none; }
-    .item { display: block; width: calc(100% + 12px); margin: 2px -6px 0; padding: 5px 6px; border-radius: 6px; overflow-wrap: anywhere; }
-    .item:hover { background: var(--raise); }
+    summary svg { color: var(--muted); }
+    .root[data-animate] summary svg { transition: transform 150ms var(--ease-out); }
+    [open] > summary svg { transform: rotate(90deg); }
+    .item { display: block; width: calc(100% + 16px); margin: 2px -8px 0; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere; transition: background-color var(--press) ease; }
+    .item:active { background: var(--hover); }
     .card { display: grid; gap: 6px; padding: 8px; border-radius: 8px; background: var(--raise); min-width: 0; }
+    .card .btn { background: transparent; }
     .card .row { min-height: 0; }
     .link { color: var(--accent); }
-    .link:hover { text-decoration: underline; }
-    .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 6px; }
-    .swatch { display: grid; gap: 4px; font-size: 11px; color: var(--text-2); align-content: start; }
-    .swatch i { height: 34px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line-strong); }
-    .swatch[aria-pressed="true"] { color: var(--text); font-weight: 600; }
-    .swatch[aria-pressed="true"] i { box-shadow: 0 0 0 2px var(--accent); }
+    .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 8px; }
+    .swatch { display: grid; gap: 5px; font-size: 12px; line-height: 1.3; color: var(--text-2); align-content: start; border-radius: 6px; transition: color var(--press) ease, transform var(--press) var(--ease-out); }
+    .swatch i { height: 38px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line-strong); transition: box-shadow var(--press) ease; }
+    .swatch[aria-pressed="true"] { color: var(--text); font-weight: 500; }
+    .swatch[aria-pressed="true"] i { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
 
-    /* Menu and toast */
+    /* Menu, tooltip and toast */
     .menu {
-      position: fixed; width: 226px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 5px; border-radius: 10px; background: var(--bg);
+      position: fixed; width: 236px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 5px; border-radius: 10px; background: var(--bg);
       box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); pointer-events: auto;
     }
-    .menu-title { padding: 5px 8px 4px 28px; color: var(--muted); font-size: 11px; }
+    .menu.closing { opacity: 0; pointer-events: none; transition: opacity 100ms var(--ease-out); }
+    .menu-title { padding: 5px 8px 4px 28px; color: var(--muted); font-size: 12px; }
     .menu-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 0 8px 0 6px; border-radius: 5px; }
-    .menu-item:hover, .menu-item:focus { background: var(--raise); }
+    .menu-item:focus { background: var(--raise); }
+    .menu-item:active { background: var(--hover); }
     .menu-item:focus-visible { outline-offset: -2px; }
     .tick { width: 16px; display: grid; place-items: center; color: var(--accent); }
     .mini { width: 26px; height: 16px; margin-left: auto; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-strong); }
     .menu-line { height: 1px; margin: 5px 8px; background: var(--line); }
-    .toast {
-      position: fixed; left: 50%; bottom: 20px; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); padding: 8px 12px;
-      border-radius: 8px; background: #1b1b1b; color: #ffffff; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.3);
-      opacity: 0; visibility: hidden; transform: translate(-50%, 6px);
-      transition: opacity 160ms var(--ease), transform 160ms var(--ease), visibility 160ms;
+    .hint-tip {
+      position: fixed; left: 0; top: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 260px; padding: 5px 8px; border-radius: 6px;
+      background: #2b2b2b; color: #ffffff; font-size: 12px; line-height: 1.35; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.28);
+      pointer-events: none; opacity: 0; visibility: hidden; transform: scale(0.97);
+      transition: opacity 100ms var(--ease-out), transform 100ms var(--ease-out), visibility 100ms;
     }
-    .toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); pointer-events: auto; }
-    .toast .btn { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+    .hint-tip.show { opacity: 1; visibility: visible; transform: none; transition-duration: 140ms; }
+    .hint-tip[data-instant] { transition-duration: 0ms; }
+    kbd { flex: none; color: #b8b8b8; font: 500 12px/1.4 var(--code); white-space: nowrap; }
+    .toast {
+      position: fixed; left: 50%; bottom: 20px; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); padding: 8px 12px; min-height: 40px;
+      border-radius: 10px; background: #1b1b1b; color: #ffffff; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.3);
+      opacity: 0; visibility: hidden; transform: translate(-50%, 12px);
+      transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out), visibility 140ms;
+    }
+    .toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); pointer-events: auto; transition-duration: 220ms; }
+    .toast .btn { min-height: 26px; margin-right: -5px; background: rgba(255, 255, 255, 0.16); color: #ffffff; }
 
     /* Studio */
     .studio { position: fixed; inset: 0; display: flex; flex-direction: column; pointer-events: auto; overflow: hidden; }
+    .root[data-animate] .studio { transition: opacity 180ms var(--ease-out); }
     .bar {
       position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 7px 12px; background: var(--bg);
       border-bottom: 1px solid var(--line);
     }
-    .studio ~ .panel { top: 56px; }
+    .studio ~ .panel { top: calc(var(--bar-h, 44px) + 12px); }
     .bar .btn { background: transparent; }
-    .bar .btn[aria-pressed="true"] { background: var(--accent-soft); }
-    .sep { width: 1px; height: 16px; margin: 0 4px; background: var(--line-strong); }
-    .size-in { width: 62px; padding: 3px 5px; text-align: center; }
+    .bar > .btn[aria-pressed="true"] { background: var(--accent-soft); }
+    .bar .fit { min-width: 92px; font-variant-numeric: tabular-nums; }
+    @media (max-width: 1560px) { .wide-only { display: none; } }
+    .size-in { width: 66px; padding: 3px 5px; text-align: center; }
     .stage { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; align-items: safe center; justify-content: safe center; gap: 28px; padding: 20px 28px; }
     .pane { flex: none; }
     .pane-head { display: flex; align-items: center; gap: 8px; height: 32px; white-space: nowrap; overflow: hidden; color: var(--on-stage); }
@@ -3367,18 +3684,55 @@
     .pane-msg {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px;
       text-align: center; text-wrap: balance; background: var(--bg);
+      transition: opacity 180ms var(--ease-out), display 180ms allow-discrete;
     }
-    .pane-msg.loading { color: var(--muted); }
+    .pane-msg[hidden] { opacity: 0; pointer-events: none; }
     .pane-msg span { color: var(--text-2); }
-    .rz { position: absolute; touch-action: none; border-radius: 4px; }
-    .rz::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: var(--on-stage); opacity: 0.35; transition: opacity 120ms var(--ease); }
-    .rz:hover::after, .rz:focus-visible::after { opacity: 1; }
+    .skeleton { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px; padding: 7%; animation: breathe 1.4s ease-in-out infinite alternate; }
+    .skeleton i { flex: none; height: 10px; border-radius: 5px; background: var(--raise); }
+    .skeleton .nav { height: 18px; margin-bottom: 8%; }
+    .skeleton .title { width: 62%; height: 22px; }
+    .skeleton .short { width: 74%; }
+    .skeleton .block { flex: 0 1 40%; margin-top: 4%; border-radius: 8px; }
+    @keyframes breathe { from { opacity: 1; } to { opacity: 0.5; } }
+    .rz { position: absolute; touch-action: none; border-radius: 4px; transition: transform var(--enter) var(--ease-out); }
+    .rz.held { transition: none; }
+    .rz::after {
+      content: ""; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: var(--on-stage); opacity: 0.35;
+      transition: opacity var(--press) ease, transform var(--press) var(--ease-out);
+    }
+    .rz:focus-visible::after, .rz.held::after { opacity: 1; }
     .rz-e { top: 0; bottom: 14px; right: -16px; width: 14px; cursor: ew-resize; }
     .rz-e::after { width: 4px; height: 36px; }
     .rz-s { left: 0; right: 14px; bottom: -16px; height: 14px; cursor: ns-resize; }
     .rz-s::after { width: 36px; height: 4px; }
     .rz-se { right: -16px; bottom: -16px; width: 20px; height: 20px; cursor: nwse-resize; }
     .rz-se::after { width: 7px; height: 7px; border-radius: 50%; }
+    .rz-e.held::after { transform: scaleY(1.4); }
+    .rz-s.held::after { transform: scaleX(1.4); }
+    .rz-se.held::after { transform: scale(1.4); }
+
+    /* Hover only where there is a real pointer, so taps don't leave controls lit */
+    @media (hover: hover) and (pointer: fine) {
+      .btn:hover, .bar .btn:hover, .card .btn:hover, .chip:hover { background: var(--hover); color: var(--text); }
+      .btn.primary:hover { background: var(--accent-hover); color: var(--on-accent); }
+      .btn[aria-pressed="true"]:hover, .btn.on:hover, .bar > .btn[aria-pressed="true"]:hover { background: var(--accent-soft); color: var(--accent); }
+      .choices .btn:hover, .bar .choices .btn:hover { background: transparent; color: var(--text); }
+      .pane-head .btn:hover { background: var(--line-strong); color: inherit; }
+      .toast .btn:hover { background: rgba(255, 255, 255, 0.26); color: #ffffff; }
+      input:hover, select:hover, textarea:hover { border-color: var(--line-strong); }
+      .ring .num-in:hover { background: var(--inset); border-color: var(--line-strong); }
+      .tab:hover, .swatch:hover { color: var(--text); }
+      .item:hover { background: var(--raise); }
+      .link:hover { text-decoration: underline; }
+      .rz:hover::after { opacity: 1; }
+    }
+    /* Bigger targets for fingers */
+    @media (pointer: coarse) {
+      .btn, .choices .btn, .chip, .toggle, .menu-item { min-height: 40px; }
+      .btn.icon { width: 40px; }
+      .tab { height: 44px; }
+    }
 
     /* Backgrounds */
     .root { --on-stage: #ededed; }
@@ -3402,8 +3756,9 @@
     .wall { position: absolute; inset: -70px; width: calc(100% + 140px); height: calc(100% + 140px); object-fit: cover; }
 
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition: none !important; }
-      .btn:active { transform: none; }
+      /* Fades and colour changes stay. Movement goes. */
+      *, *::before, *::after { transition-property: opacity, background-color, color, box-shadow, visibility, display !important; animation: none !important; }
+      .btn:active, .chip:active, .swatch:active { transform: none; }
     }
   `;
 
