@@ -6,16 +6,20 @@ Personal, lightweight, zero-bloat [Violentmonkey](https://violentmonkey.github.i
 
 | Script | Version | Description | One-Click Install |
 | :--- | :--- | :--- | :--- |
-| **Frontend Dev HUD** | `2.2.0` | Works on all websites (hidden by default everywhere, including `localhost`; toggle with `Alt+Shift+D` or Violentmonkey menu). Centered single & 3-up Viewport Studio (`390` / `375` / `768` / `1024` / `1280` / `1400 Macbook` / `1440` / `1440×960 Showcase`, rotate, custom `W×H`, `↗ Win` popup fallback, Light/Dark studio theme toggle), live Tailwind breakpoint, env badge, horizontal-overflow alert, wireframe outlines, and 12-col grid. Zero `backdrop-filter`. | [Install](https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js) |
+| **Frontend Dev HUD** | `3.0.0` | Works on all websites, hidden until you turn it on (`Alt+Shift+D` or the Violentmonkey menu), then stays on that site after reloads. Collapsible side panel with Inspect (padding, margin and gap indicators, distances, live tweaks, compare, Copy for AI), Viewports (synced, resizable side-by-side previews with device frames, switchable backgrounds and content stress test), Audit (overflow, contrast, alt text, tap targets, images, spacing scale, style summary, tab order) and Review (notes and style changes copied as one list). | [Install](https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frontend-dev-hud.user.js) |
 | **Frosted Glass Wallpaper (All Sites)** | `3.0.2` | Ultra-light blurred wallpaper backdrop with cheap alpha-tinted translucent cards across all sites (zero per-card `backdrop-filter`), YouTube & Greasy Fork support, per-site toggle, custom URL, and local wallpaper upload. | [Install](https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/frosted-glass-all-sites.user.js) |
 | **Custom Web Fonts** | `1.0.2` | Clean sans-serif (`Inter` / `Geist` / `Segoe UI`) + monospace (`JetBrains Mono` / `Cascadia Code`) font override without breaking icon fonts. | [Install](https://raw.githubusercontent.com/imnakul/violetmonkey-userscripts/main/custom-web-fonts.user.js) |
 
 ## Frontend Dev HUD Shortcuts
 
-- `Alt+Shift+D` — Toggle Dev HUD on any site
-- `Alt+Shift+V` — Open Responsive Viewport Studio (`Esc` closes)
-- `Alt+Shift+O` — Toggle layout wireframe outlines
-- `Alt+Shift+G` — Toggle 12-column responsive grid
+- `Alt+Shift+D` — Show or hide the HUD on this site
+- `Alt+Shift+P` — Open or collapse the side panel
+- `Alt+Shift+I` — Inspect elements (`Shift`+click selects more, `↑` / `↓` move to the parent or child)
+- `Alt+Shift+V` — Open the Viewport Studio
+- `Alt+Shift+O` — Layout outlines
+- `Alt+Shift+G` — 12-column grid
+- `Esc` — Close the menu, stop inspecting, or close the studio
+- Right-click the HUD or the studio background for backgrounds and options
 
 ## Updating
 
