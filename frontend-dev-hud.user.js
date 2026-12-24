@@ -70,6 +70,7 @@
 
   const TABS = [
     { id: 'inspect', label: 'Inspect' },
+    { id: 'tweak', label: 'Tweak' },
     { id: 'viewports', label: 'Viewports' },
     { id: 'audit', label: 'Audit' },
     { id: 'review', label: 'Review' },
@@ -81,7 +82,7 @@
     tab: 'inspect',
     spacingBase: 4,
     tweakMode: 'written',
-    guides: true,
+    guides: false, // colour padding and margin on the page while tweaking
     bg: 'graphite',
     blur: 24,
     brightness: 70,
@@ -252,8 +253,6 @@
   let hoverEl = null;
   let pins = [];
   let flash = null;
-  let tweaking = false; // guides step aside once you change the selected element
-  let keepGuides = false; // you asked for them back while tweaking
   let sideModes = {}; // how padding and margin sliders are split, until you pick another element
   let tabOrderOn = false;
   let tabEls = [];
@@ -993,8 +992,6 @@
   // Live tweaks
   // ---------------------------------------------------------------------------
 
-  const GUIDES_LABEL = 'Guides on the element';
-
   const originalInline = new WeakMap(); // element → { prop: { value, priority } }
   const changeEls = new Map(); // change id → element
 
@@ -1038,8 +1035,7 @@
     } else {
       targets.forEach((t) => applyStyle(t, prop, value));
     }
-    if (!keepGuides) tweaking = true;
-    syncGuides();
+    flash = null;
     markDirty();
     if (dragging) return;
     saveReview();
@@ -1252,40 +1248,31 @@
   function setInspecting(on) {
     inspecting = on;
     hoverEl = null;
-    if (on) tweaking = false;
     syncDocEffects();
     renderAll();
     kick();
   }
 
+  // Guides belong to inspecting. The Tweak tab leaves the element uncovered unless you ask for them.
   function guidesShown() {
-    return prefs.guides && !tweaking;
-  }
-
-  // Updates the switch alone, so a slider being dragged is not replaced.
-  function syncGuides() {
-    const row = root && root.querySelector(`[data-k="${GUIDES_LABEL}"]`);
-    if (row) row.setAttribute('aria-checked', String(guidesShown()));
-  }
-
-  function setGuides(on) {
-    if (on !== prefs.guides) setPref('guides', on);
-    tweaking = false;
-    keepGuides = on;
-    syncGuides();
-    markDirty();
+    return prefs.tab === 'tweak' ? prefs.guides : inspecting || (view === 'panel' && prefs.tab === 'inspect');
   }
 
   function select(el, add) {
-    tweaking = false;
-    keepGuides = false;
+    const toTweak = prefs.tab === 'tweak' && view === 'panel';
+    if (toTweak) add = false;
     sideModes = {};
     if (add && pins.includes(el)) pins = pins.filter((p) => p !== el);
     else if (add) pins = [...pins.filter((p) => p.ownerDocument === el.ownerDocument), el];
     else pins = [el];
     if (view !== 'panel') setView('panel');
-    if (prefs.tab !== 'inspect') setPref('tab', 'inspect');
-    if (!prefs.guides && pins.includes(el)) highlight([el]); // a short flash still shows what you picked
+    if (!toTweak && prefs.tab !== 'inspect') setPref('tab', 'inspect');
+    if (toTweak) {
+      highlight([el]); // a short flash shows what you picked
+      inspecting = false; // one pick, then the page works normally again
+      hoverEl = null;
+      syncDocEffects();
+    }
     markDirty();
     renderAll();
   }
@@ -1340,7 +1327,7 @@
   }
 
   function noteTargets() {
-    if (view !== 'panel') return [];
+    if (view !== 'panel' || prefs.tab === 'tweak') return [];
     const out = [];
     review.notes.forEach((note, i) => {
       for (const doc of activeDocs()) {
@@ -1360,10 +1347,7 @@
       pins = pins.filter(isLive);
       renderPanel();
     }
-    const showPins = guidesShown() && (view === 'panel' || inspecting) ? pins : [];
-    // While tweaking, moving the mouse over the element must not cover it either.
-    const el = selected();
-    if (hoverEl && el && !guidesShown() && (hoverEl === el || (tweaking && (hoverEl.contains(el) || el.contains(hoverEl))))) hoverEl = null;
+    const showPins = guidesShown() ? pins : [];
     const notes = noteTargets();
     const tabs = tabOrderOn ? tabEls.filter(isLive) : [];
     const keepGoing =
@@ -2514,7 +2498,9 @@
   function setTab(id) {
     if (id !== prefs.tab && ui.body) ui.body.replaceChildren();
     setPref('tab', id);
-    renderPanel();
+    if (id === 'tweak' && inspecting && pins.length) setInspecting(false);
+    else renderPanel();
+    markDirty();
     if (ui.body) ui.body.scrollTop = 0;
   }
 
@@ -2669,7 +2655,7 @@
       )
     );
     ui.body.setAttribute('aria-labelledby', `tab-${prefs.tab}`);
-    const render = { inspect: inspectTab, viewports: viewportsTab, audit: auditTab, review: reviewTab }[prefs.tab] || inspectTab;
+    const render = { inspect: inspectTab, tweak: tweakTab, viewports: viewportsTab, audit: auditTab, review: reviewTab }[prefs.tab] || inspectTab;
     const scroll = ui.body.scrollTop;
     refill(ui.body, render());
     ui.body.scrollTop = scroll;
@@ -2717,7 +2703,7 @@
             ? 'Click to select, then hover another element to see the distance. Shift+click selects more. Up and down arrows move to the parent or child.'
             : el
               ? 'Hover any element to see its padding, margin and gaps.'
-              : 'Hover any element to see its padding, margin and gaps. Click one to tweak its spacing, radius, text and colours.'
+              : 'Hover any element to see its padding, margin and gaps. Click one to select it.'
         )
       ),
       el ? selectedSections(el) : '',
@@ -2736,9 +2722,46 @@
 
   let noteDraft = ''; // survives re-renders and picking another element
 
-  function selectedSections(el) {
+  function elementHeader(el) {
     const component = componentOf(el);
     const rect = el.getBoundingClientRect();
+    return h(
+      'div',
+      { class: 'line' },
+      h(
+        'div',
+        { class: 'grow clip' },
+        h('strong', { class: 'mono' }, nameOf(el)),
+        h('small', {}, `${component ? `<${component}> · ` : ''}${round(rect.width)}×${round(rect.height)}`)
+      ),
+      iconButton('up', 'Select parent', () => moveSelection('up')),
+      iconButton('close', 'Clear selection', () => {
+        pins = [];
+        markDirty();
+        renderPanel();
+      })
+    );
+  }
+
+  // --- Tweak tab ---
+
+  function tweakTab() {
+    const el = selected();
+    return [
+      section(
+        '',
+        button(inspecting ? 'Cancel picking' : el ? 'Pick another element' : 'Pick an element', () => setInspecting(!inspecting), {
+          k: 'inspect', cls: `wide tall ${inspecting ? 'on' : el ? '' : 'primary'}`, icon: 'inspect', tip: 'Pick the element to change', keys: 'Alt+Shift+I',
+        }),
+        inspecting || !el
+          ? h('p', { class: 'hint' }, inspecting ? 'Click the element you want to change.' : 'Pick an element, then change its spacing, radius, text and colours. Nothing covers it while you work.')
+          : ''
+      ),
+      el ? tweakSections(el) : '',
+    ];
+  }
+
+  function tweakSections(el) {
     const readouts = keep(h('div', { class: 'readouts' }));
     const undo = keep(button('Undo changes to this element', () => {
       revertChange(changeFor(el, false));
@@ -2752,8 +2775,34 @@
       tweak(el, prop, value, dragging);
       refresh();
     };
-    const visual = prefs.tweakMode === 'visual';
     refresh();
+    return [
+      h(
+        'section',
+        {},
+        elementHeader(el),
+        choices('Tweak with', [['written', 'Written'], ['visual', 'Visual']], prefs.tweakMode, (mode) => {
+          setPref('tweakMode', mode);
+          renderPanel();
+        }),
+        prefs.tweakMode === 'visual' ? visualFields(el, change) : writtenFields(el, change),
+        undo
+      ),
+      section(
+        '',
+        readouts,
+        toggleRow('Show guides', prefs.guides, (on) => {
+          setPref('guides', on);
+          markDirty();
+          renderPanel();
+        }, 'Colours the padding and margin on the page')
+      ),
+    ];
+  }
+
+  // --- Inspect tab, once something is selected ---
+
+  function selectedSections(el) {
     const note = h('textarea', {
       rows: 2, 'data-k': 'note', value: noteDraft, oninput: (e) => { noteDraft = e.target.value; }, placeholder: 'What should change here?', 'aria-label': 'Review note',
       onkeydown: (e) => {
@@ -2774,40 +2823,10 @@
       h(
         'section',
         {},
-        h(
-          'div',
-          { class: 'line' },
-          h(
-            'div',
-            { class: 'grow clip' },
-            h('strong', { class: 'mono' }, nameOf(el)),
-            h('small', {}, `${component ? `<${component}> · ` : ''}${round(rect.width)}×${round(rect.height)}`)
-          ),
-          iconButton('up', 'Select parent', () => moveSelection('up')),
-          iconButton('close', 'Clear selection', () => {
-            pins = [];
-            markDirty();
-            renderPanel();
-          })
-        ),
-        readouts,
-        copyButton('Copy for AI', () => pins.map(describeForAi).join('\n\n'), pins.length > 1 ? `Copied ${pins.length} elements` : 'Copied for AI', { cls: 'primary wide' })
-      ),
-      h(
-        'section',
-        {},
-        h(
-          'div',
-          { class: 'line' },
-          h('h3', { class: 'grow' }, 'Tweak'),
-          h('div', { class: 'mode' }, choices('Tweak with', [['written', 'Written'], ['visual', 'Visual']], prefs.tweakMode, (mode) => {
-            setPref('tweakMode', mode);
-            renderPanel();
-          }))
-        ),
-        toggleRow(GUIDES_LABEL, guidesShown(), () => setGuides(!guidesShown()), 'Hides while you tweak. Alt+Shift+H'),
-        visual ? visualFields(el, change) : writtenFields(el, change),
-        undo
+        elementHeader(el),
+        h('div', { class: 'readouts' }, styleLines(el), readoutLines(el)),
+        copyButton('Copy for AI', () => pins.map(describeForAi).join('\n\n'), pins.length > 1 ? `Copied ${pins.length} elements` : 'Copied for AI', { cls: 'primary wide' }),
+        button('Tweak this element', () => setTab('tweak'), { cls: 'wide' })
       ),
       section('Review note', note, button('Save note', save, { cls: 'wide', tip: 'Save note', keys: 'Ctrl+Enter' })),
       pair.length === 2 ? compareSection(pair[0], pair[1]) : '',
@@ -2920,6 +2939,18 @@
     const fill = () => range.style.setProperty('--p', String((Number(range.value) - min) / (max - min || 1)));
     fill();
     return h('div', { class: 'dial-row' }, h('span', { 'aria-hidden': 'true' }, label), range, number);
+  }
+
+  function styleLines(el) {
+    const { margin, padding, cs } = boxOf(el);
+    const line = (label, value) => h('div', { class: 'row' }, h('span', {}, label), h('span', { class: 'mono' }, value));
+    return [
+      line('Padding', sidesText(padding)),
+      line('Margin', sidesText(margin)),
+      hasGap(el) ? line('Gap', `${lengthOf(el, 'gap')}px`) : '',
+      line('Radius', cs.borderTopLeftRadius || '0px'),
+      line('Text', `${cs.fontSize} · ${cs.fontWeight} · ${toHex(parseColor(cs.color))}`),
+    ];
   }
 
   function readoutLines(el) {
@@ -3491,7 +3522,6 @@
     KeyV: () => toggleStudio(),
     KeyO: () => needHud(() => setOutlines(!outlinesOn)),
     KeyG: () => needHud(() => setGrid(!gridOn)),
-    KeyH: () => needHud(() => setGuides(!guidesShown())),
   };
 
   function needHud(run) {
@@ -3697,16 +3727,17 @@
       .root[data-animate] .studio { opacity: 0; }
     }
     header { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 14px; }
-    .tabs { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
+    .tabs { position: relative; display: grid; grid-template-columns: repeat(5, 1fr); border-bottom: 1px solid var(--line); }
     .tabs::after {
-      content: ""; position: absolute; left: 0; bottom: -1px; width: 25%; height: 2px; background: var(--accent);
+      content: ""; position: absolute; left: 0; bottom: -1px; width: 20%; height: 2px; background: var(--accent);
       transform: translateX(calc(var(--at, 0) * 100%));
     }
     .root[data-animate] .tabs::after { transition: transform 220ms var(--ease-out); }
-    .tab { display: flex; align-items: center; justify-content: center; gap: 5px; height: 34px; color: var(--text-2); font-weight: 500; transition: color var(--press) ease; }
+    .tab { display: flex; align-items: center; justify-content: center; gap: 3px; height: 34px; min-width: 0; color: var(--text-2); font-weight: 500; transition: color var(--press) ease; }
     .tab[aria-selected="true"] { color: var(--text); }
     .tab:focus-visible { outline-offset: -2px; }
-    .count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--raise); color: var(--text-2); font: 600 12px/18px var(--code); text-align: center; }
+    @media (max-width: 363px) { .tab { font-size: 12px; } }
+    .count { min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--raise); color: var(--text-2); font: 600 11px/16px var(--code); text-align: center; }
     .body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; scrollbar-width: thin; }
     section, details { padding: 14px; border-bottom: 1px solid var(--line); }
     section { display: grid; gap: 8px; }
